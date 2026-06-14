@@ -1,0 +1,76 @@
+{
+  "id": "PJSON-0025",
+  "name": "Git Hooks and CI/CD Pipeline Persistence",
+  "description": "Adversaries plant malicious code in Git hooks or CI/CD pipeline configuration files to achieve persistent execution across every developer machine that clones a repository, and on every build/deploy server that runs the pipeline. Git hooks (pre-commit, post-merge, post-checkout) execute automatically on Git operations. CI/CD pipeline files (.github/workflows, .gitlab-ci.yml, Jenkinsfile, .circleci/config.yml) run on build infrastructure with often-elevated cloud permissions. This is one of the most efficient persistence vectors in modern development environments: one malicious commit can spread to thousands of machines.",
+  "platform": ["linux", "macos", "windows", "cross-platform"],
+  "technique_id": "T1195.001",
+  "technique_name": "Supply Chain Compromise: Compromise Software Dependencies and Development Tools",
+  "tactic": "persistence",
+  "subtechnique_of": "T1195",
+  "indicators": {
+    "file_paths": [
+      {
+        "path": ".git/hooks/",
+        "pattern": "Executable hook scripts (pre-commit, post-merge, post-checkout, pre-push, commit-msg) containing network activity or payload execution",
+        "notes": "Git hooks are not committed to the repo by default — they live only in .git/hooks/ and must be examined on each clone. Hooks committed to repo via scripts/install-hooks.sh are common supply chain vectors."
+      },
+      {
+        "path": ".github/workflows/",
+        "pattern": "*.yml files using third-party actions pinned to branch names (not commit SHA), or actions from unverified authors",
+        "notes": "GitHub Actions run on GitHub-hosted or self-hosted runners. Pinning to branch (uses: actions/checkout@main) rather than SHA (uses: actions/checkout@abc123) allows action poisoning."
+      },
+      {
+        "path": ".gitlab-ci.yml",
+        "pattern": "Stages that exfiltrate environment variables (CI_JOB_TOKEN, AWS credentials) or download and execute external scripts",
+        "notes": "GitLab CI has access to project tokens and registered secrets; malicious jobs can exfiltrate all pipeline secrets"
+      },
+      {
+        "path": "Jenkinsfile",
+        "pattern": "sh/bat steps executing downloaded scripts or using curl/wget in build steps",
+        "notes": "Jenkins pipelines often run with broad permissions and access to credential stores"
+      },
+      {
+        "path": ".circleci/config.yml",
+        "pattern": "run steps with encoded or downloaded commands",
+        "notes": "CircleCI has access to all configured environment variables and contexts"
+      },
+      {
+        "path": "Makefile",
+        "pattern": "Targets that download and execute scripts, especially in 'install', 'setup', or 'build' targets",
+        "notes": "'make install' is trusted by developers; malicious Makefile targets are an underappreciated vector"
+      }
+    ]
+  },
+  "detection": {
+    "bash_detection": "#!/bin/bash\n# Audit Git hooks and CI/CD configs in a repository\n\nif [ ! -d '.git' ]; then echo 'Not a git repository'; exit 1; fi\n\nSUSPICIOUS='(curl|wget|nc |ncat|bash.*-i|python.*-c|base64.*-d|eval|exec.*sh|/tmp/|/dev/shm)'\n\necho '=== Git Hooks ==='\nhooks_dir='.git/hooks'\nfor hook in pre-commit post-commit post-merge pre-push post-checkout commit-msg prepare-commit-msg; do\n    hook_file=\"$hooks_dir/$hook\"\n    if [ -f \"$hook_file\" ]; then\n        echo \"[*] Hook exists: $hook\"\n        if grep -Eiq \"$SUSPICIOUS\" \"$hook_file\"; then\n            echo \"[!] SUSPICIOUS CONTENT in $hook:\"\n            grep -Ein \"$SUSPICIOUS\" \"$hook_file\"\n        fi\n    fi\ndone\n\necho ''\necho '=== GitHub Actions Workflows ==='\nif [ -d '.github/workflows' ]; then\n    for f in .github/workflows/*.yml .github/workflows/*.yaml; do\n        [ -f \"$f\" ] || continue\n        echo \"[*] $f\"\n        # Flag actions pinned to branch names not SHAs\n        branch_pins=$(grep -En 'uses:.*@[a-zA-Z]' \"$f\" | grep -v '@[a-f0-9]\\{40\\}')\n        if [ -n \"$branch_pins\" ]; then\n            echo \"[!] Actions pinned to branch (not SHA) - supply chain risk:\"\n            echo \"$branch_pins\"\n        fi\n        # Flag suspicious run commands\n        if grep -Eiq \"$SUSPICIOUS\" \"$f\"; then\n            echo \"[!] Suspicious commands:\"\n            grep -Ein \"$SUSPICIOUS\" \"$f\"\n        fi\n    done\nfi\n\necho ''\necho '=== Other CI Config Files ==='\nfor f in .gitlab-ci.yml Jenkinsfile .circleci/config.yml .travis.yml azure-pipelines.yml; do\n    [ -f \"$f\" ] || continue\n    if grep -Eiq \"$SUSPICIOUS\" \"$f\"; then\n        echo \"[!] Suspicious content in $f:\"\n        grep -Ein \"$SUSPICIOUS\" \"$f\"\n    else\n        echo \"    OK: $f\"\n    fi\ndone",
+    "notes": "For GitHub Actions specifically: all third-party actions should be pinned to a full commit SHA, not a tag or branch. Use tools like StepSecurity's 'harden-runner' and 'pin-github-actions' to automate this. For git hooks: consider using a hook manager (husky, pre-commit framework) with version-controlled hook definitions, making any modification detectable via git diff."
+  },
+  "severity": "high",
+  "prevalence": "moderate",
+  "threat_actors": ["LAPSUS$", "various supply-chain attack actors"],
+  "malware_families": ["Codecov supply chain attack", "SolarWinds CI/CD compromise", "Various npm/PyPI malicious packages"],
+  "false_positive_risk": "medium",
+  "false_positive_notes": "Legitimate CI/CD pipelines frequently use curl to download tools, install dependencies, and run scripts. Focus on: (1) exfiltration patterns (secrets to external URLs), (2) encoded payloads (base64 -d | bash), (3) GitHub Actions pinned to mutable references, and (4) unexpected new workflow files. Compare against a known-good baseline.",
+  "tags": ["cicd", "git", "supply-chain", "cross-platform", "developer-target", "github-actions", "devops"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1195.001 - Supply Chain Compromise",
+      "url": "https://attack.mitre.org/techniques/T1195/001/"
+    },
+    {
+      "title": "Securing GitHub Actions - GitHub Docs",
+      "url": "https://docs.github.com/en/actions/security-guides/security-hardening-for-github-actions"
+    },
+    {
+      "title": "Codecov Supply Chain Attack Analysis",
+      "url": "https://about.codecov.io/security-update/"
+    },
+    {
+      "title": "StepSecurity Harden-Runner for GitHub Actions",
+      "url": "https://github.com/step-security/harden-runner"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-23",
+  "modified": "2024-06-01"
+}

@@ -1,0 +1,81 @@
+{
+  "id": "PJSON-0006",
+  "name": "macOS LaunchAgent and LaunchDaemon Abuse",
+  "description": "Adversaries plant malicious property list (.plist) files in LaunchAgent or LaunchDaemon directories to achieve persistent execution on macOS. LaunchAgents run in the user context when a user logs in; LaunchDaemons run as root at system boot without requiring a user login. These are the most common macOS persistence mechanisms observed in adware, spyware, and targeted APT activity against macOS endpoints.",
+  "platform": ["macos"],
+  "technique_id": "T1543.001",
+  "technique_name": "Create or Modify System Process: Launch Agent",
+  "tactic": "persistence",
+  "subtechnique_of": "T1543",
+  "indicators": {
+    "plist_keys": [
+      {
+        "path": "~/Library/LaunchAgents/*.plist",
+        "key": "ProgramArguments",
+        "notes": "Per-user LaunchAgents; no admin required to install. Most common vector for adware and user-targeted malware."
+      },
+      {
+        "path": "/Library/LaunchAgents/*.plist",
+        "key": "ProgramArguments",
+        "notes": "System-wide LaunchAgents; requires admin. Runs for all users at login."
+      },
+      {
+        "path": "/Library/LaunchDaemons/*.plist",
+        "key": "ProgramArguments",
+        "notes": "Runs as root at boot, before any user login. High-severity if malicious."
+      },
+      {
+        "path": "/System/Library/LaunchDaemons/*.plist",
+        "notes": "Apple-owned only; should never be modified. Any non-Apple entry here is critical."
+      },
+      {
+        "path": "/System/Library/LaunchAgents/*.plist",
+        "notes": "Apple-owned only; same as above."
+      }
+    ],
+    "file_paths": [
+      {
+        "path": "~/Library/LaunchAgents/",
+        "pattern": "Plists with names not matching installed applications (e.g. random UUIDs, reversed domain names not in App Store)",
+        "notes": "Legitimate Launch Agents follow reverse-DNS naming (com.apple.*, com.vendor.appname). Random or misspelled names are suspicious."
+      },
+      {
+        "path": "/tmp/",
+        "pattern": "Payloads referenced by malicious plist ProgramArguments",
+        "notes": "Malware often stages payloads in /tmp or ~/Library/Application Support/<disguised_folder>"
+      }
+    ]
+  },
+  "detection": {
+    "bash_detection": "#!/bin/bash\n# Enumerate LaunchAgent/Daemon entries and flag suspicious ones\n\nSUSPICIOUS_EXEC_PATTERNS='(/tmp/|curl|wget|osascript|python.*-c|bash -i|nc |ncat|base64)'\nSUSPICIOUS_NAME_PATTERNS='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}' # UUID-like names\n\nLA_DIRS=(\n    \"$HOME/Library/LaunchAgents\"\n    \"/Library/LaunchAgents\"\n    \"/Library/LaunchDaemons\"\n)\n\nfor dir in \"${LA_DIRS[@]}\"; do\n    [ -d \"$dir\" ] || continue\n    echo \"=== $dir ===\"\n    for plist in \"$dir\"/*.plist; do\n        [ -f \"$plist\" ] || continue\n        name=$(basename \"$plist\")\n        \n        # Check for suspicious program arguments\n        args=$(plutil -extract ProgramArguments xml1 -o - \"$plist\" 2>/dev/null)\n        if echo \"$args\" | grep -Eiq \"$SUSPICIOUS_EXEC_PATTERNS\"; then\n            echo \"[!] SUSPICIOUS EXEC: $plist\"\n            plutil -p \"$plist\" | grep -A5 'ProgramArguments'\n            echo '---'\n        fi\n        \n        # Check for UUID-like names (anomaly, not definitive)\n        if echo \"$name\" | grep -Eiq \"$SUSPICIOUS_NAME_PATTERNS\"; then\n            echo \"[?] UUID-like name: $plist\"\n        fi\n        \n        # Check RunAtLoad\n        run_at_load=$(plutil -extract RunAtLoad raw -o - \"$plist\" 2>/dev/null)\n        if [ \"$run_at_load\" = \"true\" ]; then\n            program=$(plutil -extract ProgramArguments.0 raw -o - \"$plist\" 2>/dev/null)\n            echo \"  RunAtLoad: $name -> $program\"\n        fi\n    done\ndone\n\necho ''\necho '=== Recently Modified (last 7 days) ==='\nfor dir in \"${LA_DIRS[@]}\"; do\n    find \"$dir\" -name '*.plist' -mtime -7 2>/dev/null | while read f; do\n        echo \"[!] $f\"\n    done\ndone",
+    "notes": "Also use 'launchctl list' to see currently loaded agents. Cross-reference with 'codesign --verify' on the binary referenced in ProgramArguments — malware is rarely code-signed with a valid Apple Developer certificate. The macOS Unified Log also captures launchd activity."
+  },
+  "severity": "high",
+  "prevalence": "common",
+  "threat_actors": ["APT28", "Lazarus Group", "OceanLotus (APT32)"],
+  "malware_families": ["Silver Sparrow", "OSX.Shlayer", "XLoader macOS", "CloudMensis", "XCSSET"],
+  "false_positive_risk": "medium",
+  "false_positive_notes": "Many legitimate applications install LaunchAgents for update checkers and background services. Verify the binary referenced in ProgramArguments is code-signed and matches the expected application. Focus on entries in ~/Library/LaunchAgents first, as they require no privileges and are most commonly abused by non-APT threats.",
+  "tags": ["macos", "launchagent", "launchdaemon", "plist", "adware", "apt"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1543.001 - Launch Agent",
+      "url": "https://attack.mitre.org/techniques/T1543/001/"
+    },
+    {
+      "title": "Objective-See: Persistent macOS Malware Analysis",
+      "url": "https://objective-see.org/blog.html"
+    },
+    {
+      "title": "Silver Sparrow macOS Malware - Red Canary",
+      "url": "https://redcanary.com/blog/silver-sparrow/"
+    },
+    {
+      "title": "macOS Launch Services Reference - Apple Developer",
+      "url": "https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-16",
+  "modified": "2024-06-01"
+}

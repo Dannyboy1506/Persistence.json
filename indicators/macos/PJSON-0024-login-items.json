@@ -1,0 +1,66 @@
+{
+  "id": "PJSON-0024",
+  "name": "macOS Login Items and Background Task Management",
+  "description": "Adversaries add malicious applications to macOS Login Items to achieve persistent execution at user login. Login Items are managed through System Settings and stored in a user-specific plist. On macOS 13 (Ventura) and later, Apple introduced Background Task Management (BTM) which logs and notifies users of new Login Items, providing defenders with a new audit source. Older-style Legacy Login Items (ServiceManagement framework or SMLoginItemSetEnabled) persist through different mechanisms and are less visible to users. Both techniques execute with the logged-in user's privileges.",
+  "platform": ["macos"],
+  "technique_id": "T1547.015",
+  "technique_name": "Boot or Logon Autostart Execution: Login Items",
+  "tactic": "persistence",
+  "subtechnique_of": "T1547",
+  "indicators": {
+    "plist_keys": [
+      {
+        "path": "~/Library/Application Support/com.apple.backgroundtaskmanagementagent/backgrounditems.btm",
+        "notes": "macOS 13+ BTM database tracking all background login items; binary plist format — parse with plutil or python3 plistlib"
+      },
+      {
+        "path": "/var/db/com.apple.backgroundtaskmanagement/",
+        "notes": "System-level BTM database directory; requires root to read"
+      },
+      {
+        "path": "~/Library/Preferences/com.apple.loginitems.plist",
+        "key": "SessionItems",
+        "notes": "Legacy Login Items list for older macOS versions"
+      },
+      {
+        "path": "/Library/LaunchAgents/com.apple.servicemanagement.plist",
+        "notes": "SMJobBless and ServiceManagement framework entries"
+      }
+    ],
+    "file_paths": [
+      {
+        "path": "~/Library/Application Support/",
+        "pattern": "Application bundles (.app) or helper executables in non-standard subdirectories added as Login Items",
+        "notes": "Malicious Login Items often reference apps buried in Application Support to avoid visibility in /Applications"
+      }
+    ]
+  },
+  "detection": {
+    "bash_detection": "#!/bin/bash\n# Audit macOS Login Items via BTM and legacy methods\n\necho '=== macOS Login Items (sfltool - macOS 13+) ==='\nif command -v sfltool &>/dev/null; then\n    sfltool dumpbtm 2>/dev/null | grep -E '(url|bundleIdentifier|name|teamIdentifier)'\nelse\n    echo '  sfltool not available (pre-Ventura system)'\nfi\n\necho ''\necho '=== Legacy Login Items (osascript) ==='\nosascript -e 'tell application \"System Events\" to get the name of every login item' 2>/dev/null\n\necho ''\necho '=== BTM Database Plists ==='\nfor f in \\\n    \"$HOME/Library/Application Support/com.apple.backgroundtaskmanagementagent/backgrounditems.btm\" \\\n    \"/private/var/db/com.apple.backgroundtaskmanagement/BackgroundItems-v4.btm\"; do\n    [ -f \"$f\" ] || continue\n    echo \"[*] BTM file: $f\"\n    python3 -c \"\nimport plistlib, sys\ntry:\n    with open('$f', 'rb') as fh:\n        data = plistlib.load(fh)\n    import json\n    print(json.dumps(data, default=str, indent=2))\nexcept Exception as e:\n    print(f'Parse error: {e}')\n\" 2>/dev/null || echo '  (requires elevated permissions or different format)'\ndone\n\necho ''\necho '=== Login Items via System Profiler ==='\nsystem_profiler SPLoginItemsDataType 2>/dev/null",
+    "notes": "macOS Ventura (13+) introduced mandatory notifications to users when new Login Items are added via BTM — a significant improvement. However, legacy LaunchAgents remain the more common attack vector. For BTM: use 'sfltool dumpbtm' to enumerate all registered background tasks and flag any not associated with a signed, App Store or known-vendor application. Also check System Settings > General > Login Items."
+  },
+  "severity": "high",
+  "prevalence": "common",
+  "threat_actors": ["OceanLotus (APT32)", "Lazarus Group"],
+  "malware_families": ["Genieo adware", "MacKeeper", "OSX.Dok", "various macOS adware families"],
+  "false_positive_risk": "high",
+  "false_positive_notes": "Many legitimate applications (Dropbox, 1Password, Zoom, Steam) add Login Items. Baseline all Login Items in your environment. Focus on items referencing applications not in /Applications, unsigned bundles, or items added at unusual times.",
+  "tags": ["macos", "login-item", "btm", "ventura", "user-land", "adware"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1547.015 - Login Items",
+      "url": "https://attack.mitre.org/techniques/T1547/015/"
+    },
+    {
+      "title": "macOS Background Task Management - Apple Security",
+      "url": "https://support.apple.com/guide/deployment/managed-login-items-depf9b7d923/web"
+    },
+    {
+      "title": "Objective-See BlockBlock - Login Item Monitor",
+      "url": "https://objective-see.org/products/blockblock.html"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-22",
+  "modified": "2024-06-01"
+}

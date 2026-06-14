@@ -1,0 +1,72 @@
+{
+  "id": "PJSON-0012",
+  "name": "Winlogon Helper DLL / Notify Package",
+  "description": "Adversaries abuse the Winlogon process — responsible for handling the Windows secure attention sequence, user login, and logout — by injecting malicious DLLs via registry keys that Winlogon reads at startup. Several registry values under the Winlogon key accept DLL or executable paths that are loaded in the Winlogon process context (SYSTEM privileges). This includes the Userinit, Shell, and Notify subkey, as well as credential provider and GINA DLL paths on older systems.",
+  "platform": ["windows"],
+  "technique_id": "T1547.004",
+  "technique_name": "Boot or Logon Autostart Execution: Winlogon Helper DLL",
+  "tactic": "persistence",
+  "subtechnique_of": "T1547",
+  "indicators": {
+    "registry_keys": [
+      {
+        "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+        "value_name": "Userinit",
+        "suspicious_values": [
+          "Any value other than 'C:\\Windows\\system32\\userinit.exe,' (note the trailing comma)",
+          "Additional executables appended after the legitimate userinit path"
+        ],
+        "notes": "Adding a second executable separated by a comma is a classic and still-observed technique: 'userinit.exe,malware.exe'"
+      },
+      {
+        "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+        "value_name": "Shell",
+        "suspicious_values": [
+          "Any value other than 'explorer.exe'",
+          "Additional executables appended after explorer.exe"
+        ],
+        "notes": "Shell is the Windows user shell. Replacing or appending to explorer.exe executes arbitrary code at every login as the logged-in user."
+      },
+      {
+        "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\Notify",
+        "suspicious_values": [
+          "Any subkey not associated with a known security or accessibility package"
+        ],
+        "notes": "Notify DLLs run in the Winlogon process context (SYSTEM). This subkey is checked on Windows XP/Vista but the technique still works on modern systems if the key exists."
+      },
+      {
+        "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon",
+        "value_name": "GinaDLL",
+        "suspicious_values": [
+          "Any DLL path other than msgina.dll on systems that still support GINA"
+        ],
+        "notes": "GINA replacement was a classic credential-harvesting technique. Deprecated on Vista+ but still seen in legacy environments."
+      }
+    ]
+  },
+  "detection": {
+    "sigma_rule": "title: Winlogon Helper Values Modified\nstatus: stable\ndescription: Detects modification of Winlogon registry values used for persistence\nlogsource:\n    product: windows\n    category: registry_set\ndetection:\n    selection_key:\n        TargetObject|contains: '\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon'\n    selection_values:\n        TargetObject|endswith:\n            - 'Userinit'\n            - 'Shell'\n            - 'GinaDLL'\n    filter_legit_userinit:\n        Details: 'C:\\Windows\\system32\\userinit.exe,'\n    filter_legit_shell:\n        Details: 'explorer.exe'\n    condition: (selection_key and selection_values) and not (filter_legit_userinit or filter_legit_shell)\nfalsepositives:\n    - Accessibility software, some kiosk setups\nlevel: critical",
+    "powershell_detection": "$winlogonKey = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon'\n$vals = Get-ItemProperty $winlogonKey\n\n# Check Userinit\n$userinit = $vals.Userinit\nif ($userinit -ne 'C:\\Windows\\system32\\userinit.exe,') {\n    Write-Warning \"[!] Userinit modified: $userinit\"\n}\n\n# Check Shell\n$shell = $vals.Shell\nif ($shell -ne 'explorer.exe') {\n    Write-Warning \"[!] Shell modified: $shell\"\n}\n\n# Check Notify subkeys\n$notifyPath = \"$winlogonKey\\Notify\"\nif (Test-Path $notifyPath) {\n    Get-ChildItem $notifyPath | ForEach-Object {\n        Write-Warning \"[!] Winlogon Notify DLL: $($_.Name)\"\n        Get-ItemProperty $_.PSPath | Select-Object DllName, Logon, Startup\n    }\n}\n\nWrite-Host 'Winlogon check complete.'",
+    "notes": "Changes to Winlogon values are extremely rare in normal operations. Any modification outside a known OS update or software install window should be treated as a critical alert. The Userinit and Shell values are read every time a user logs in, so impact is immediate."
+  },
+  "severity": "critical",
+  "prevalence": "moderate",
+  "threat_actors": ["APT28", "Turla", "Equation Group"],
+  "malware_families": ["FinFisher", "Flame", "various rootkits"],
+  "false_positive_risk": "low",
+  "false_positive_notes": "The Userinit and Shell values almost never change in a healthy environment. Accessibility software and specialized kiosks are the only legitimate use cases for modification.",
+  "tags": ["windows", "winlogon", "system-level", "credential-access", "advanced", "registry"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1547.004 - Winlogon Helper DLL",
+      "url": "https://attack.mitre.org/techniques/T1547/004/"
+    },
+    {
+      "title": "Winlogon Notification Packages - Microsoft Archive",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/secauthn/winlogon-notification-packages"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-20",
+  "modified": "2024-06-01"
+}

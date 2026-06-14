@@ -1,0 +1,73 @@
+{
+  "id": "PJSON-0008",
+  "name": "DLL Search Order Hijacking",
+  "description": "Adversaries place a malicious DLL in a directory that Windows searches before the legitimate DLL's location. When a vulnerable application loads the DLL by name without a full path, Windows finds the attacker's version first and executes it with the permissions of the loading process. This technique is particularly powerful when the vulnerable application runs as SYSTEM or at elevated privilege, converting DLL hijacking into both persistence and privilege escalation simultaneously.",
+  "platform": ["windows"],
+  "technique_id": "T1574.001",
+  "technique_name": "Hijack Execution Flow: DLL Search Order Hijacking",
+  "tactic": "persistence",
+  "subtechnique_of": "T1574",
+  "indicators": {
+    "file_paths": [
+      {
+        "path": "C:\\Windows\\",
+        "pattern": "DLL files placed directly in C:\\Windows\\ that are not Windows components (verify with SFC)",
+        "notes": "Windows searches this directory before System32 for some application types"
+      },
+      {
+        "path": "<Application Directory>",
+        "pattern": "DLL files with names matching known system DLLs (e.g. version.dll, wtsapi32.dll, cryptbase.dll)",
+        "notes": "The application directory is always searched first. Planting a system DLL name here is the most common vector."
+      },
+      {
+        "path": "C:\\Python*\\",
+        "pattern": "Malicious DLLs placed in Python installation directories",
+        "notes": "Python loads several DLLs at startup; installer directories are often writable"
+      }
+    ],
+    "registry_keys": [
+      {
+        "key": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\KnownDLLs",
+        "suspicious_values": [
+          "Entries removed from this list (protected DLLs can no longer be hijacked if listed here)",
+          "New entries added by non-OS processes"
+        ],
+        "notes": "DLLs listed in KnownDLLs are loaded from System32 and cannot be hijacked via search order. Removing entries is a defense-evasion technique."
+      },
+      {
+        "key": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\SafeDllSearchMode",
+        "suspicious_values": ["0"],
+        "notes": "Setting this to 0 disables safe DLL search mode, reverting to legacy behavior where CWD is searched before System32"
+      }
+    ]
+  },
+  "detection": {
+    "sigma_rule": "title: Suspicious DLL Loaded from Application Directory\nstatus: experimental\ndescription: Detects loading of known system DLLs from non-system directories\nlogsource:\n    product: windows\n    category: image_load\ndetection:\n    selection:\n        ImageLoaded|endswith:\n            - '\\version.dll'\n            - '\\wtsapi32.dll'\n            - '\\cryptbase.dll'\n            - '\\dwmapi.dll'\n            - '\\uxtheme.dll'\n    filter_legit:\n        ImageLoaded|startswith:\n            - 'C:\\Windows\\System32\\'\n            - 'C:\\Windows\\SysWOW64\\'\n            - 'C:\\Windows\\WinSxS\\'\n    condition: selection and not filter_legit\nfalsepositives:\n    - Some legitimate applications bundle their own versions of system DLLs\nlevel: high",
+    "powershell_detection": "# Find DLL files in application directories that shadow known system DLLs\n$systemDLLs = Get-ChildItem 'C:\\Windows\\System32\\' -Filter '*.dll' | Select-Object -ExpandProperty Name\n\n$searchPaths = @(\n    'C:\\Program Files',\n    'C:\\Program Files (x86)'\n)\n\nforeach ($root in $searchPaths) {\n    Get-ChildItem $root -Filter '*.dll' -Recurse -ErrorAction SilentlyContinue | Where-Object {\n        $systemDLLs -contains $_.Name\n    } | ForEach-Object {\n        [PSCustomObject]@{\n            ShadowedDLL = $_.Name\n            Location    = $_.FullName\n            Modified    = $_.LastWriteTime\n            SizeDiff    = $_.Length - (Get-Item \"C:\\Windows\\System32\\$($_.Name)\" -ErrorAction SilentlyContinue).Length\n        }\n    }\n}",
+    "notes": "Process Monitor (Procmon) from Sysinternals is invaluable for finding DLL search order hijacking opportunities — filter for 'NAME NOT FOUND' result on .dll file paths. Sysmon Event ID 7 (ImageLoaded) with proper rules is the best production detection approach."
+  },
+  "severity": "high",
+  "prevalence": "moderate",
+  "threat_actors": ["APT41", "Lazarus Group", "MuddyWater", "TA505"],
+  "malware_families": ["PlugX", "ShadowPad", "Cobalt Strike loaders"],
+  "false_positive_risk": "medium",
+  "false_positive_notes": "Some legitimate applications intentionally bundle system DLLs for compatibility reasons (e.g. side-by-side assemblies). Always verify the digital signature of the DLL and compare the hash against known-good versions. Unsigned DLLs with system names are high confidence.",
+  "tags": ["windows", "dll", "hijacking", "lolbas", "privilege-escalation", "file-based"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1574.001 - DLL Search Order Hijacking",
+      "url": "https://attack.mitre.org/techniques/T1574/001/"
+    },
+    {
+      "title": "Dynamic-Link Library Search Order - Microsoft Docs",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-search-order"
+    },
+    {
+      "title": "DLL Hijacking - Wietze Beukema's research and tooling",
+      "url": "https://hijacklibs.net/"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-17",
+  "modified": "2024-06-01"
+}

@@ -1,0 +1,79 @@
+{
+  "id": "PJSON-0015",
+  "name": "Microsoft Office Add-in and Template Persistence",
+  "description": "Adversaries abuse Microsoft Office's extensibility mechanisms — add-ins (.xlam, .xla, .ppam, .dotm, .wll) and macro-enabled templates — to achieve persistence that triggers whenever the victim opens any Office application. Office add-ins are automatically loaded at application startup from well-known directories. Malicious macros embedded in the Normal.dotm template execute on every Word launch. These techniques are extremely effective because Office is almost always running on corporate workstations, and the file types involved are rarely blocked by security tools.",
+  "platform": ["windows"],
+  "technique_id": "T1137.006",
+  "technique_name": "Office Application Startup: Add-ins",
+  "tactic": "persistence",
+  "subtechnique_of": "T1137",
+  "indicators": {
+    "file_paths": [
+      {
+        "path": "%APPDATA%\\Microsoft\\Word\\Startup\\",
+        "pattern": ".dotm, .dotx, .wll files placed here",
+        "notes": "Word add-in directory. Files here are loaded automatically on every Word launch."
+      },
+      {
+        "path": "%APPDATA%\\Microsoft\\Excel\\XLSTART\\",
+        "pattern": ".xlam, .xla files",
+        "notes": "Excel add-in auto-start directory. XLA/XLAM files here execute macros at Excel launch."
+      },
+      {
+        "path": "%APPDATA%\\Microsoft\\AddIns\\",
+        "pattern": "Unexpected .xlam, .ppam, or .com add-in files",
+        "notes": "Shared add-in directory used by multiple Office applications"
+      },
+      {
+        "path": "%APPDATA%\\Microsoft\\Templates\\Normal.dotm",
+        "notes": "The default Word template. Macros here run on every Word document open. This file should almost never be modified by non-users."
+      },
+      {
+        "path": "%APPDATA%\\Microsoft\\PowerPoint\\Startup\\",
+        "pattern": ".ppam files",
+        "notes": "PowerPoint add-in auto-start directory"
+      }
+    ],
+    "registry_keys": [
+      {
+        "key": "HKCU\\SOFTWARE\\Microsoft\\Office\\<version>\\Word\\Addins\\",
+        "suspicious_values": [
+          "Add-in entries pointing to paths outside %APPDATA%\\Microsoft\\ or Program Files"
+        ],
+        "notes": "Registered COM add-ins for Word; manifest paths should match trusted locations"
+      },
+      {
+        "key": "HKCU\\SOFTWARE\\Microsoft\\Office\\<version>\\Excel\\Addins\\",
+        "suspicious_values": [
+          "Add-in entries with unusual LoadBehavior values or pointing to temp directories"
+        ],
+        "notes": "Registered COM add-ins for Excel"
+      }
+    ]
+  },
+  "detection": {
+    "sigma_rule": "title: Office Add-in File Created in Startup Directory\nstatus: experimental\ndescription: Detects creation of Office add-in files in auto-load directories\nlogsource:\n    product: windows\n    category: file_event\ndetection:\n    selection:\n        TargetFilename|contains:\n            - '\\Microsoft\\Word\\Startup\\'\n            - '\\Microsoft\\Excel\\XLSTART\\'\n            - '\\Microsoft\\AddIns\\'\n            - '\\Microsoft\\PowerPoint\\Startup\\'\n        TargetFilename|endswith:\n            - '.xlam'\n            - '.xla'\n            - '.dotm'\n            - '.ppam'\n            - '.wll'\n    condition: selection\nfalsepositives:\n    - Legitimate Office add-in deployment via GPO or enterprise tooling\nlevel: high",
+    "powershell_detection": "$officePaths = @(\n    \"$env:APPDATA\\Microsoft\\Word\\Startup\",\n    \"$env:APPDATA\\Microsoft\\Excel\\XLSTART\",\n    \"$env:APPDATA\\Microsoft\\AddIns\",\n    \"$env:APPDATA\\Microsoft\\PowerPoint\\Startup\"\n)\n$exts = @('*.xlam','*.xla','*.dotm','*.ppam','*.wll','*.com')\n\nforeach ($path in $officePaths) {\n    if (Test-Path $path) {\n        foreach ($ext in $exts) {\n            Get-ChildItem $path -Filter $ext -ErrorAction SilentlyContinue | ForEach-Object {\n                [PSCustomObject]@{\n                    File     = $_.FullName\n                    Modified = $_.LastWriteTime\n                    Size     = $_.Length\n                    Hash     = (Get-FileHash $_.FullName -Algorithm SHA256).Hash\n                }\n            }\n        }\n    }\n}\n\n# Check Normal.dotm modification time\n$normal = \"$env:APPDATA\\Microsoft\\Templates\\Normal.dotm\"\nif (Test-Path $normal) {\n    $info = Get-Item $normal\n    Write-Host \"Normal.dotm last modified: $($info.LastWriteTime)\"\n    if ($info.LastWriteTime -gt (Get-Date).AddDays(-7)) {\n        Write-Warning '[!] Normal.dotm was modified in the last 7 days'\n    }\n}",
+    "notes": "Check Normal.dotm and XLSTART frequently — these are the most-abused locations. AMSI now inspects Office VBA macros at runtime on patched systems. Enterprise defenders should audit add-in registry keys via GPO and consider blocking macro execution from Internet-sourced files using Protected View policies."
+  },
+  "severity": "high",
+  "prevalence": "moderate",
+  "threat_actors": ["APT32", "APT33", "Kimsuky", "Lazarus Group"],
+  "malware_families": ["Hancitor", "Zloader", "Gootloader", "various macro-based loaders"],
+  "false_positive_risk": "medium",
+  "false_positive_notes": "Legitimate Office add-ins (grammar tools, enterprise plugins) use these directories. Maintain a registry of approved add-ins. Flag any add-in not installed via enterprise tooling or from a user-trusted source.",
+  "tags": ["windows", "office", "macro", "add-in", "template", "phishing-followup", "user-land"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1137.006 - Office Application Startup: Add-ins",
+      "url": "https://attack.mitre.org/techniques/T1137/006/"
+    },
+    {
+      "title": "Phishing via Office Add-ins - SANS ISC",
+      "url": "https://isc.sans.edu/diary/Malicious+Office+Add-ins/28618"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-20",
+  "modified": "2024-06-01"
+}

@@ -1,0 +1,62 @@
+{
+  "id": "PJSON-0028",
+  "name": "rc.local and SysV Init Script Persistence",
+  "description": "Adversaries abuse legacy Linux init scripts — rc.local, rc.d, and SysV init files — to achieve persistent execution at system boot. While systemd is the default init system on modern distributions, these legacy mechanisms are still supported and executed for backward compatibility. rc.local is particularly effective because it is widely known, requires minimal knowledge to abuse, is executed as root, and persists across updates. Cryptominer campaigns and targeted Linux malware frequently use rc.local for its simplicity and root-level privilege.",
+  "platform": ["linux"],
+  "technique_id": "T1037.004",
+  "technique_name": "Boot or Logon Initialization Scripts: RC Scripts",
+  "tactic": "persistence",
+  "subtechnique_of": "T1037",
+  "indicators": {
+    "file_paths": [
+      {
+        "path": "/etc/rc.local",
+        "pattern": "Any content beyond the default (#!/bin/bash and exit 0)",
+        "notes": "Executed as root at the end of multiuser boot. Must be executable (+x) to run. Extremely simple to abuse — just append a command before 'exit 0'."
+      },
+      {
+        "path": "/etc/rc.d/rc.local",
+        "notes": "Alternative location for rc.local on RHEL/CentOS systems"
+      },
+      {
+        "path": "/etc/init.d/",
+        "pattern": "SysV init scripts not attributable to installed packages",
+        "notes": "SysV-style init scripts; should all be attributable to packages via dpkg -S or rpm -qf"
+      },
+      {
+        "path": "/etc/rc0.d/ through /etc/rc6.d/",
+        "pattern": "Symlinks pointing to scripts outside /etc/init.d/ or to unusual targets",
+        "notes": "Runlevel symlinks; S* = start at that runlevel, K* = kill. Unexpected S* symlinks run at boot."
+      },
+      {
+        "path": "/etc/rc.d/init.d/",
+        "notes": "RHEL/CentOS equivalent of /etc/init.d/"
+      }
+    ]
+  },
+  "detection": {
+    "bash_detection": "#!/bin/bash\n# Audit rc.local and SysV init scripts for persistence\n\nSUSPICIOUS='(curl|wget|nc |ncat|bash.*-i|python.*-c|base64.*-d|/tmp/|/dev/shm|nohup.*&)'\n\necho '=== rc.local Content ==='\nfor f in /etc/rc.local /etc/rc.d/rc.local; do\n    [ -f \"$f\" ] || continue\n    echo \"[*] $f (executable: $(test -x $f && echo YES || echo NO))\"\n    content=$(grep -v '^#\\|^$\\|^exit 0' \"$f\")\n    if [ -n \"$content\" ]; then\n        echo '[!] Non-default content found:'\n        echo \"$content\"\n        if echo \"$content\" | grep -Eiq \"$SUSPICIOUS\"; then\n            echo '[!!] SUSPICIOUS COMMANDS DETECTED'\n        fi\n    else\n        echo '    Content: default only (clean)'\n    fi\ndone\n\necho ''\necho '=== SysV Init Scripts (unpackaged) ==='\nfor dir in /etc/init.d /etc/rc.d/init.d; do\n    [ -d \"$dir\" ] || continue\n    for f in \"$dir\"/*; do\n        [ -f \"$f\" ] || continue\n        pkg=$(dpkg -S \"$f\" 2>/dev/null | cut -d: -f1 || rpm -qf \"$f\" 2>/dev/null || echo 'UNPACKAGED')\n        if [ \"$pkg\" = 'UNPACKAGED' ]; then\n            echo \"[!] Unpackaged init script: $f\"\n            head -5 \"$f\"\n        fi\n        if grep -Eiq \"$SUSPICIOUS\" \"$f\" 2>/dev/null; then\n            echo \"[!] Suspicious content in: $f\"\n            grep -Eiq \"$SUSPICIOUS\" \"$f\" | head -5\n        fi\n    done\ndone\n\necho ''\necho '=== Runlevel Symlinks with Unexpected Targets ==='\nfor rcdir in /etc/rc{0,1,2,3,4,5,6}.d /etc/rc.d/rc{0,1,2,3,4,5,6}.d; do\n    [ -d \"$rcdir\" ] || continue\n    for link in \"$rcdir\"/S*; do\n        [ -L \"$link\" ] || continue\n        target=$(readlink -f \"$link\")\n        if ! echo \"$target\" | grep -qE '^/etc/(init\\.d|rc\\.d/init\\.d)/'; then\n            echo \"[!] Unexpected symlink target: $link -> $target\"\n        fi\n    done\ndone",
+    "sigma_rule": "title: rc.local Modified\nstatus: stable\ndescription: Detects writes to /etc/rc.local or /etc/rc.d/rc.local\nlogsource:\n    product: linux\n    category: file_event\ndetection:\n    selection:\n        TargetFilename:\n            - '/etc/rc.local'\n            - '/etc/rc.d/rc.local'\n    condition: selection\nfalsepositives:\n    - System configuration scripts (rare on modern systems)\nlevel: high",
+    "notes": "On modern systemd-based systems, rc.local is run via a compatibility systemd service (rc-local.service). Check if this service is enabled with: systemctl status rc-local. Also check 'systemctl cat rc-local.service' to see the actual rc.local path used. Note that on many modern distributions, rc.local doesn't exist by default and must be created — its presence alone is suspicious."
+  },
+  "severity": "high",
+  "prevalence": "common",
+  "threat_actors": ["TeamTNT", "Rocke", "Kinsing", "various cryptominer campaigns"],
+  "malware_families": ["XMRig dropper scripts", "IRCbot variants", "Mirai installer scripts"],
+  "false_positive_risk": "low",
+  "false_positive_notes": "On modern systems, rc.local is rarely used by legitimate software. Any non-default content should be investigated. Legacy applications migrated from older systems may legitimately use rc.local — document these cases.",
+  "tags": ["linux", "init", "rc.local", "boot", "root-level", "cryptominer-favorite", "legacy"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1037.004 - RC Scripts",
+      "url": "https://attack.mitre.org/techniques/T1037/004/"
+    },
+    {
+      "title": "Linux Persistence via rc.local - HackTricks",
+      "url": "https://book.hacktricks.xyz/linux-hardening/privilege-escalation/rc.local"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-23",
+  "modified": "2024-06-01"
+}

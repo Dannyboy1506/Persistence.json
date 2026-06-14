@@ -1,0 +1,65 @@
+{
+  "id": "PJSON-0011",
+  "name": "COM Object Hijacking",
+  "description": "Adversaries hijack the Component Object Model (COM) search order to redirect calls from legitimate Windows applications to malicious code. When Windows resolves a COM CLSID, it checks HKCU before HKLM, so a user-level registry write can override system-wide COM registrations without administrator privileges. Attackers register a malicious in-process server (DLL) under a CLSID in HKCU\\SOFTWARE\\Classes\\CLSID that is used by a frequently-run application, causing their DLL to load whenever that application calls CoCreateInstance for the hijacked CLSID.",
+  "platform": ["windows"],
+  "technique_id": "T1546.015",
+  "technique_name": "Event Triggered Execution: Component Object Model Hijacking",
+  "tactic": "persistence",
+  "subtechnique_of": "T1546",
+  "indicators": {
+    "registry_keys": [
+      {
+        "key": "HKCU\\SOFTWARE\\Classes\\CLSID\\{<GUID>}\\InprocServer32",
+        "suspicious_values": [
+          "Any DLL path that overrides an existing HKLM CLSID registration",
+          "DLL paths pointing to %APPDATA%, %TEMP%, or user-writable locations"
+        ],
+        "notes": "Any CLSID entry here that also exists in HKLM\\SOFTWARE\\Classes\\CLSID is a hijack candidate. No admin rights needed to write here."
+      },
+      {
+        "key": "HKCU\\SOFTWARE\\Classes\\CLSID\\{<GUID>}\\LocalServer32",
+        "suspicious_values": [
+          "Executable paths in user-writable directories"
+        ],
+        "notes": "Used for out-of-process COM servers (EXEs rather than DLLs)"
+      }
+    ],
+    "file_paths": [
+      {
+        "path": "%APPDATA%",
+        "pattern": "DLL files in AppData with names matching or similar to system DLLs",
+        "notes": "Hijack payloads typically live in AppData to avoid requiring admin access"
+      }
+    ]
+  },
+  "detection": {
+    "sigma_rule": "title: COM Object Hijack via HKCU Registry\nstatus: experimental\ndescription: Detects COM server registration in HKCU that shadows an HKLM registration\nlogsource:\n    product: windows\n    category: registry_set\ndetection:\n    selection:\n        TargetObject|startswith: 'HKCU\\SOFTWARE\\Classes\\CLSID\\'\n        TargetObject|contains: 'InprocServer32'\n    condition: selection\nfalsepositives:\n    - Some software (notably Microsoft Office add-ins) legitimately registers per-user COM servers\nlevel: medium",
+    "powershell_detection": "# Find HKCU CLSID registrations that shadow HKLM CLSIDs (potential COM hijacks)\n$hkcuCLSIDs = Get-ChildItem 'HKCU:\\SOFTWARE\\Classes\\CLSID' -ErrorAction SilentlyContinue\nforeach ($clsid in $hkcuCLSIDs) {\n    $hklmPath = \"HKLM:\\SOFTWARE\\Classes\\CLSID\\$($clsid.PSChildName)\"\n    if (Test-Path $hklmPath) {\n        $hkcuDll = (Get-ItemProperty \"$($clsid.PSPath)\\InprocServer32\" -ErrorAction SilentlyContinue).'(default)'\n        $hklmDll = (Get-ItemProperty \"$hklmPath\\InprocServer32\" -ErrorAction SilentlyContinue).'(default)'\n        if ($hkcuDll -and $hkcuDll -ne $hklmDll) {\n            [PSCustomObject]@{\n                CLSID   = $clsid.PSChildName\n                HKCUDll = $hkcuDll\n                HKLMDll = $hklmDll\n                Verdict = 'POTENTIAL HIJACK'\n            }\n        }\n    }\n}",
+    "notes": "Focus on CLSIDs called by commonly-used applications: Explorer, Office, Task Scheduler, MMC. Tools like COMHijackToolkit and OleViewDotNet can identify hijackable CLSIDs. Process Monitor filtered for 'NAME NOT FOUND' on registry reads under CLSID paths reveals opportunities attackers look for."
+  },
+  "severity": "high",
+  "prevalence": "moderate",
+  "threat_actors": ["APT29", "MuddyWater", "Turla"],
+  "malware_families": ["TrickBot", "Cobalt Strike", "SolarWinds SUNBURST implant"],
+  "false_positive_risk": "medium",
+  "false_positive_notes": "Per-user COM server registrations are legitimate for some Office add-ins and virtualized applications. Cross-reference any HKCU CLSID entry against known software installs before flagging.",
+  "tags": ["windows", "com", "registry", "no-admin", "dll", "advanced", "evasion"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1546.015 - COM Hijacking",
+      "url": "https://attack.mitre.org/techniques/T1546/015/"
+    },
+    {
+      "title": "COM Hijacking Techniques - SpecterOps",
+      "url": "https://posts.specterops.io/the-tale-of-settingcontent-ms-files-f1ea253e4d39"
+    },
+    {
+      "title": "COMHijackToolkit - GitHub",
+      "url": "https://github.com/enderman/COMhijack"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-20",
+  "modified": "2024-06-01"
+}

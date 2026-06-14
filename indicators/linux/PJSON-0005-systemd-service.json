@@ -1,0 +1,72 @@
+{
+  "id": "PJSON-0005",
+  "name": "Malicious Systemd Service or Timer",
+  "description": "Adversaries create or modify systemd service units to achieve persistent execution on Linux systems. Systemd is the default init system on most modern Linux distributions. A malicious .service file can execute arbitrary commands at boot, on a schedule (via .timer units), or in response to system events. Because systemd units blend in with hundreds of legitimate service files, they are frequently overlooked during incident response.",
+  "platform": ["linux"],
+  "technique_id": "T1543.002",
+  "technique_name": "Create or Modify System Process: Systemd Service",
+  "tactic": "persistence",
+  "subtechnique_of": "T1543",
+  "indicators": {
+    "file_paths": [
+      {
+        "path": "/etc/systemd/system/",
+        "pattern": "*.service or *.timer files not associated with installed packages",
+        "notes": "Highest-priority unit directory; overrides everything else. Any file here should be attributable to a known package or admin action."
+      },
+      {
+        "path": "/lib/systemd/system/",
+        "pattern": "Modified timestamps newer than the package install date for the owning package",
+        "notes": "Package-managed units; tampering here may indicate package hijacking"
+      },
+      {
+        "path": "/usr/lib/systemd/system/",
+        "notes": "Alternate package-managed location used by some distros (Arch, Fedora)"
+      },
+      {
+        "path": "~/.config/systemd/user/",
+        "pattern": "*.service or *.timer files in user home directories",
+        "notes": "User-level systemd units; no root required to install. Often missed by system-level audits."
+      },
+      {
+        "path": "/run/systemd/system/",
+        "notes": "Runtime units; do not survive reboots but are used for in-memory persistence staging"
+      }
+    ],
+    "environment_variables": [
+      {
+        "variable": "SYSTEMD_UNIT_PATH",
+        "notes": "If set, extends or overrides the default unit search path — adversaries can redirect unit loading"
+      }
+    ]
+  },
+  "detection": {
+    "bash_detection": "#!/bin/bash\n# Detect suspicious systemd units\n\nSUSPICIOUS_PATTERNS='(ExecStart|ExecStartPre|ExecStartPost).*(/tmp/|/dev/shm|curl|wget|nc |ncat|bash -i|python.*-c|perl.*-e|base64)'\n\necho '=== Suspicious System-Level Units ==='\nfor unit_dir in /etc/systemd/system /lib/systemd/system /usr/lib/systemd/system; do\n    find \"$unit_dir\" -name '*.service' -o -name '*.timer' 2>/dev/null | while read f; do\n        if grep -Eiq \"$SUSPICIOUS_PATTERNS\" \"$f\" 2>/dev/null; then\n            echo \"[!] $f\"\n            grep -Ei \"$SUSPICIOUS_PATTERNS\" \"$f\"\n            echo '---'\n        fi\n    done\ndone\n\necho '=== Recently Modified Units (last 7 days) ==='\nfind /etc/systemd/system /lib/systemd/system /usr/lib/systemd/system \\\n    -type f \\( -name '*.service' -o -name '*.timer' \\) \\\n    -mtime -7 2>/dev/null | while read f; do\n    pkg=$(dpkg -S \"$f\" 2>/dev/null || rpm -qf \"$f\" 2>/dev/null || echo 'UNKNOWN PACKAGE')\n    echo \"[!] $f | Owner: $pkg | Modified: $(stat -c '%y' $f)\"\ndone\n\necho '=== User-Level Units (all users) ==='\nfor home in /home/* /root; do\n    unit_dir=\"$home/.config/systemd/user\"\n    [ -d \"$unit_dir\" ] || continue\n    find \"$unit_dir\" -name '*.service' -o -name '*.timer' 2>/dev/null | while read f; do\n        echo \"[!] User unit found: $f\"\n        cat \"$f\"\n        echo '---'\n    done\ndone",
+    "sigma_rule": "title: Systemd Unit File Created Outside Package Management\nstatus: experimental\ndescription: Detects new systemd unit files created by non-package-manager processes\nlogsource:\n    product: linux\n    category: file_create\ndetection:\n    selection:\n        TargetFilename|startswith:\n            - '/etc/systemd/system/'\n            - '/lib/systemd/system/'\n        TargetFilename|endswith:\n            - '.service'\n            - '.timer'\n            - '.socket'\n    filter_pkg_managers:\n        Image|contains:\n            - 'dpkg'\n            - 'rpm'\n            - 'apt'\n            - 'yum'\n            - 'dnf'\n            - 'pacman'\n    condition: selection and not filter_pkg_managers\nfalsepositives:\n    - Manual admin configuration\n    - Ansible/Puppet/Chef deployments\nlevel: medium",
+    "notes": "Cross-reference with 'systemctl list-units --type=service --state=enabled' and compare against a known-good baseline. Pay attention to units with 'WantedBy=multi-user.target' or 'WantedBy=default.target' as these auto-start. Also check 'systemctl list-timers' for scheduled execution."
+  },
+  "severity": "high",
+  "prevalence": "moderate",
+  "threat_actors": ["TeamTNT", "Kinsing", "Rocke", "UNC2165"],
+  "malware_families": ["XMRig dropper scripts", "BPFDoor", "Symbiote"],
+  "false_positive_risk": "low",
+  "false_positive_notes": "All legitimate service files should be attributable to an installed package (check with 'dpkg -S' or 'rpm -qf'). Manually created units from known admins should be documented. Anything else is high-confidence suspicious.",
+  "tags": ["linux", "systemd", "init", "cloud", "server", "root-level"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1543.002 - Systemd Service",
+      "url": "https://attack.mitre.org/techniques/T1543/002/"
+    },
+    {
+      "title": "Linux Persistence via Systemd - RedCanary",
+      "url": "https://redcanary.com/threat-detection-report/techniques/systemd-service/"
+    },
+    {
+      "title": "BPFDoor - Stealthy Linux Backdoor Using Systemd",
+      "url": "https://www.sandflysecurity.com/blog/bpfdoor-an-evasive-linux-backdoor-technical-analysis/"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-16",
+  "modified": "2024-06-01"
+}

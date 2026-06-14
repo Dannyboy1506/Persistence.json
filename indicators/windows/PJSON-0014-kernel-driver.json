@@ -1,0 +1,76 @@
+{
+  "id": "PJSON-0014",
+  "name": "Malicious Kernel Driver / Rootkit",
+  "description": "Adversaries load kernel-mode drivers to achieve the highest possible privilege level on Windows (Ring 0), enabling them to hide processes, files, registry keys, and network connections from user-mode security tools. Kernel drivers can be loaded via the Services registry key with a StartType of Boot (0) or System (1), or at runtime using sc.exe or NtLoadDriver. Since Windows Vista, kernel drivers require a valid Microsoft signature unless Secure Boot and Driver Signature Enforcement (DSE) are disabled or bypassed via a BYOVD (Bring Your Own Vulnerable Driver) attack.",
+  "platform": ["windows"],
+  "technique_id": "T1543.003",
+  "technique_name": "Create or Modify System Process: Windows Service",
+  "tactic": "persistence",
+  "subtechnique_of": "T1543",
+  "indicators": {
+    "registry_keys": [
+      {
+        "key": "HKLM\\SYSTEM\\CurrentControlSet\\Services\\<DriverName>",
+        "suspicious_values": [
+          "Type value of 1 (kernel driver) for an unknown service",
+          "Start value of 0 (BOOT_START) or 1 (SYSTEM_START) for unknown drivers",
+          "ImagePath pointing to .sys files outside C:\\Windows\\System32\\drivers\\"
+        ],
+        "notes": "Type=1 means kernel driver. Start=0 means loaded by the boot loader before kernel init. Both indicate deep system access."
+      },
+      {
+        "key": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\CI\\Config",
+        "value_name": "VulnerableDriverBlocklistEnable",
+        "suspicious_values": ["0"],
+        "notes": "Disabling the vulnerable driver blocklist enables BYOVD attacks; adversaries modify this to load known-vulnerable drivers"
+      }
+    ],
+    "file_paths": [
+      {
+        "path": "C:\\Windows\\System32\\drivers\\",
+        "pattern": "New .sys files not attributable to Windows updates or installed software",
+        "notes": "All legitimate Windows drivers can be verified with sigcheck or Get-AuthenticodeSignature"
+      },
+      {
+        "path": "C:\\Windows\\Temp\\",
+        "pattern": ".sys files staged before loading",
+        "notes": "BYOVD attacks often drop the vulnerable driver to Temp before registering it as a service"
+      }
+    ],
+    "services": [
+      {
+        "name_pattern": "Services with Type=1 and Start=0 or Start=1 with no valid Microsoft signature on the .sys file",
+        "notes": "All boot/system-start kernel drivers should be Microsoft-signed in a healthy environment"
+      }
+    ]
+  },
+  "detection": {
+    "sigma_rule": "title: Unsigned or Untrusted Kernel Driver Loaded\nstatus: experimental\ndescription: Detects loading of kernel drivers that are not signed by Microsoft\nlogsource:\n    product: windows\n    category: driver_load\ndetection:\n    selection:\n        Signed: 'false'\n    condition: selection\nfalsepositives:\n    - Test-signed drivers in development environments\n    - Some hardware vendor drivers that are legitimately signed but not by Microsoft\nlevel: critical",
+    "powershell_detection": "# Find kernel drivers (Type=1) with Boot or System start that are unsigned\n$driverServices = Get-WmiObject Win32_SystemDriver | Where-Object { $_.StartMode -in @('Boot','System') }\nforeach ($drv in $driverServices) {\n    $sysPath = $drv.PathName -replace '\\\\\\\\?\\\\',''\n    if (Test-Path $sysPath) {\n        $sig = Get-AuthenticodeSignature -FilePath $sysPath -ErrorAction SilentlyContinue\n        if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft') {\n            [PSCustomObject]@{\n                Name      = $drv.Name\n                Path      = $sysPath\n                StartMode = $drv.StartMode\n                SigStatus = $sig.Status\n                Signer    = $sig.SignerCertificate.Subject\n            }\n        }\n    }\n}",
+    "notes": "BYOVD attacks use legitimate but vulnerable signed drivers (e.g. RTCore64.sys, gdrv.sys, DBUtil_2_3.sys) to disable DSE and load unsigned rootkits. Maintain a blocklist of known-vulnerable drivers using the Microsoft Vulnerable Driver Blocklist. Sysmon Event ID 6 (DriverLoad) is essential for driver telemetry."
+  },
+  "severity": "critical",
+  "prevalence": "rare",
+  "threat_actors": ["Lazarus Group", "Equation Group", "APT41", "BlackByte ransomware group"],
+  "malware_families": ["FudModule rootkit", "Netfilter rootkit", "gmer", "BlackByte BYOVD loader"],
+  "false_positive_risk": "low",
+  "false_positive_notes": "All boot/system-start drivers should be Microsoft-signed or from a known hardware vendor. Development environments with test signing enabled are the main exception. The Microsoft Vulnerable Driver Blocklist should be applied as policy.",
+  "tags": ["windows", "kernel", "rootkit", "byovd", "ring0", "evasion", "critical", "advanced"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1543.003 - Windows Service (Kernel Driver)",
+      "url": "https://attack.mitre.org/techniques/T1543/003/"
+    },
+    {
+      "title": "Microsoft Recommended Driver Block Rules (BYOVD Mitigations)",
+      "url": "https://learn.microsoft.com/en-us/windows/security/threat-protection/windows-defender-application-control/microsoft-recommended-driver-block-rules"
+    },
+    {
+      "title": "ESET FudModule Rootkit Analysis",
+      "url": "https://www.welivesecurity.com/2022/01/11/signed-kernel-drivers-unguarded-gateway-windows-core/"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-20",
+  "modified": "2024-06-01"
+}

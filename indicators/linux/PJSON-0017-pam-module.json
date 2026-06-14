@@ -1,0 +1,65 @@
+{
+  "id": "PJSON-0017",
+  "name": "Linux PAM Module Backdoor",
+  "description": "Adversaries install malicious Pluggable Authentication Module (PAM) shared libraries to intercept authentication events on Linux systems. PAM is the standard authentication framework used by SSH, sudo, login, and most other authentication-requiring services. A malicious PAM module can harvest credentials in cleartext from every authentication attempt, create hardcoded backdoor passwords, or allow authentication bypass entirely. Because PAM modules run with root privileges during authentication, they represent one of the most severe persistence and credential-theft techniques available on Linux.",
+  "platform": ["linux"],
+  "technique_id": "T1556.003",
+  "technique_name": "Modify Authentication Process: Pluggable Authentication Modules",
+  "tactic": "persistence",
+  "subtechnique_of": "T1556",
+  "indicators": {
+    "file_paths": [
+      {
+        "path": "/lib/security/",
+        "pattern": "*.so files not attributable to installed PAM packages",
+        "notes": "Primary PAM module directory on Debian/Ubuntu systems"
+      },
+      {
+        "path": "/lib64/security/",
+        "notes": "64-bit PAM module directory on RHEL/CentOS/Fedora systems"
+      },
+      {
+        "path": "/usr/lib/security/",
+        "notes": "Alternate PAM module location on some distributions"
+      },
+      {
+        "path": "/etc/pam.d/",
+        "pattern": "Modified timestamps on any file, especially sshd, sudo, login, or common-auth",
+        "notes": "PAM service configuration files. Adversaries add 'sufficient' or 'required' lines referencing malicious .so files."
+      },
+      {
+        "path": "/etc/pam.conf",
+        "notes": "Global PAM configuration file; modification here affects all services"
+      }
+    ]
+  },
+  "detection": {
+    "bash_detection": "#!/bin/bash\n# Audit PAM modules for unauthorized additions\necho '=== PAM Module Files ==='\nfor dir in /lib/security /lib64/security /usr/lib/security /usr/lib/x86_64-linux-gnu/security; do\n    [ -d \"$dir\" ] || continue\n    find \"$dir\" -name '*.so' | while read f; do\n        # Try to attribute to a package\n        pkg=$(dpkg -S \"$f\" 2>/dev/null | cut -d: -f1 || rpm -qf \"$f\" 2>/dev/null || echo 'UNPACKAGED')\n        modified=$(stat -c '%y' \"$f\")\n        if [ \"$pkg\" = 'UNPACKAGED' ]; then\n            echo \"[!] UNPACKAGED PAM MODULE: $f (modified: $modified)\"\n        else\n            echo \"    OK: $f | $pkg\"\n        fi\n    done\ndone\n\necho ''\necho '=== PAM Configuration Anomalies ==='\n# Look for references to non-standard .so files in pam.d configs\nfor cfg in /etc/pam.d/*; do\n    grep -E '^[^#]+\\.so' \"$cfg\" 2>/dev/null | while read line; do\n        so=$(echo \"$line\" | grep -oP '[\\w/_-]+\\.so(\\.[\\d]+)?')\n        if [ -n \"$so\" ]; then\n            # Resolve full path\n            full=$(find /lib/security /lib64/security /usr/lib/security -name \"$(basename $so)\" 2>/dev/null | head -1)\n            if [ -z \"$full\" ]; then\n                echo \"[!] $cfg references missing or unusual module: $so\"\n            fi\n        fi\n    done\ndone\n\necho ''\necho '=== Recently Modified PAM Files ==='\nfind /etc/pam.d /etc/pam.conf /lib/security /lib64/security -newer /etc/passwd -type f 2>/dev/null | while read f; do\n    echo \"[!] Recently modified: $f\"\ndone",
+    "sigma_rule": "title: PAM Configuration or Module Modified\nstatus: experimental\ndescription: Detects writes to PAM configuration directories or module paths\nlogsource:\n    product: linux\n    category: file_event\ndetection:\n    selection:\n        TargetFilename|startswith:\n            - '/etc/pam.d/'\n            - '/lib/security/'\n            - '/lib64/security/'\n            - '/usr/lib/security/'\n    filter_pkg:\n        Image|contains:\n            - 'dpkg'\n            - 'rpm'\n            - 'apt'\n            - 'yum'\n            - 'dnf'\n    condition: selection and not filter_pkg\nfalsepositives:\n    - System updates, PAM package installations\nlevel: critical",
+    "notes": "A malicious PAM module with a hardcoded password allows persistent SSH access that survives password changes, key rotation, and account lockouts. Examine /etc/pam.d/sshd and /etc/pam.d/sudo first. Compare module file hashes against package manager records using 'debsums' (Debian) or 'rpm -V' (RHEL). Consider immutable file attributes (chattr +i) on pam.d configs."
+  },
+  "severity": "critical",
+  "prevalence": "rare",
+  "threat_actors": ["APT29", "UNC3524", "various nation-state actors targeting Linux"],
+  "malware_families": ["Linux.BackDoor.Pam", "Ebury SSH backdoor (PAM component)", "custom APT PAM implants"],
+  "false_positive_risk": "low",
+  "false_positive_notes": "All PAM modules should be attributable to an installed package. Use 'debsums -l' or 'rpm -Va' to verify package integrity. Any unpackaged .so file in a PAM directory is a critical finding.",
+  "tags": ["linux", "pam", "authentication", "credential-access", "root-required", "critical", "server"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1556.003 - Pluggable Authentication Modules",
+      "url": "https://attack.mitre.org/techniques/T1556/003/"
+    },
+    {
+      "title": "Ebury SSH Backdoor PAM Analysis - ESET",
+      "url": "https://www.welivesecurity.com/2014/02/21/an-in-depth-analysis-of-linuxebury/"
+    },
+    {
+      "title": "Linux PAM Backdoor Techniques - Elastic Security",
+      "url": "https://www.elastic.co/blog/linux-detection-engineering-a-blueprint-for-persistence"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-21",
+  "modified": "2024-06-01"
+}

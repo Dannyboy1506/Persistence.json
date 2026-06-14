@@ -1,0 +1,68 @@
+{
+  "id": "PJSON-0023",
+  "name": "Malicious Linux Kernel Module (LKM Rootkit)",
+  "description": "Adversaries load malicious kernel modules (LKMs) to achieve ring-0 code execution on Linux, enabling complete system control: hiding processes, files, network connections, and kernel symbols from all user-space tools including EDR agents. Kernel modules can be loaded with insmod/modprobe, added to /etc/modules or modprobe configuration for persistence, or signed and injected via DKMS. Because they run in the same address space as the kernel, malicious LKMs can hook syscalls, modify kernel data structures, and intercept any system activity without detection by user-space security tools.",
+  "platform": ["linux"],
+  "technique_id": "T1547.006",
+  "technique_name": "Boot or Logon Autostart Execution: Kernel Modules and Extensions",
+  "tactic": "persistence",
+  "subtechnique_of": "T1547",
+  "indicators": {
+    "file_paths": [
+      {
+        "path": "/etc/modules",
+        "pattern": "Module names not attributable to installed packages",
+        "notes": "Modules listed here are loaded at boot by systemd-modules-load. Any unknown entry should be investigated immediately."
+      },
+      {
+        "path": "/etc/modules-load.d/",
+        "pattern": "*.conf files not attributable to installed packages",
+        "notes": "Drop-in directory for module auto-load configuration; files here specify modules to load at boot"
+      },
+      {
+        "path": "/etc/modprobe.d/",
+        "pattern": "Unexpected 'install' directives that replace legitimate modules with malicious commands",
+        "notes": "install directives in modprobe.d run an arbitrary command instead of loading the module — a powerful hijack vector"
+      },
+      {
+        "path": "/lib/modules/<kernel-version>/",
+        "pattern": ".ko files not attributable to installed packages or kernel-devel builds",
+        "notes": "Kernel object files; all should be verifiable against package manager records"
+      },
+      {
+        "path": "/dev/shm/",
+        "pattern": ".ko files staged in memory filesystem before loading",
+        "notes": "Sophisticated attackers stage LKMs in tmpfs to avoid disk forensics"
+      }
+    ]
+  },
+  "detection": {
+    "bash_detection": "#!/bin/bash\n# Audit loaded kernel modules for rootkit indicators\n\necho '=== Currently Loaded Modules (check for unknown entries) ==='\nlsmod | sort\n\necho ''\necho '=== Module Auto-Load Configuration ==='\nfor f in /etc/modules /etc/modules-load.d/*.conf; do\n    [ -f \"$f\" ] || continue\n    while IFS= read -r line; do\n        [[ \"$line\" =~ ^#|^$ ]] && continue\n        mod=$(echo \"$line\" | awk '{print $1}')\n        # Try to find module file\n        modfile=$(find /lib/modules -name \"${mod}.ko\" -o -name \"${mod}.ko.xz\" 2>/dev/null | head -1)\n        if [ -z \"$modfile\" ]; then\n            echo \"[!] Module listed but .ko not found: $mod (in $f)\"\n        else\n            pkg=$(dpkg -S \"$modfile\" 2>/dev/null | cut -d: -f1 || rpm -qf \"$modfile\" 2>/dev/null || echo 'UNPACKAGED')\n            if [ \"$pkg\" = 'UNPACKAGED' ]; then\n                echo \"[!] UNPACKAGED module: $mod -> $modfile\"\n            fi\n        fi\n    done < \"$f\"\ndone\n\necho ''\necho '=== modprobe.d Install Directives (command hijacks) ==='\nfor f in /etc/modprobe.d/*.conf; do\n    [ -f \"$f\" ] || continue\n    if grep -qi '^install' \"$f\"; then\n        echo \"[!] Install directive in $f:\"\n        grep -i '^install' \"$f\"\n        echo '---'\n    fi\ndone\n\necho ''\necho '=== Kernel Symbol Hooks (requires root) ==='\nif [ -r /proc/kallsyms ]; then\n    # Check for common rootkit hook indicators\n    suspicious_syms=$(grep -E '(sys_call_table|ftrace_ops_list|kprobes_all_used)' /proc/kallsyms | head -20)\n    echo \"$suspicious_syms\"\n    # Unexpected addresses in syscall table can indicate hooking\n    echo '  (Compare addresses against a known-clean baseline)'\nfi\n\necho ''\necho '=== Recently Added Module Files ==='\nfind /lib/modules -name '*.ko' -newer /boot/vmlinuz-$(uname -r) 2>/dev/null | while read f; do\n    pkg=$(dpkg -S \"$f\" 2>/dev/null | cut -d: -f1 || rpm -qf \"$f\" 2>/dev/null || echo 'UNPACKAGED')\n    echo \"[!] New module file: $f | Package: $pkg\"\ndone",
+    "sigma_rule": "title: Kernel Module Loaded via insmod or modprobe\nstatus: experimental\ndescription: Detects manual kernel module loading outside of package management\nlogsource:\n    product: linux\n    category: process_creation\ndetection:\n    selection:\n        Image|endswith:\n            - '/insmod'\n            - '/modprobe'\n    filter_pkg:\n        ParentImage|contains:\n            - 'dpkg'\n            - 'rpm'\n            - 'dkms'\n            - 'apt'\n    condition: selection and not filter_pkg\nfalsepositives:\n    - Legitimate hardware driver installation\n    - DKMS module builds\nlevel: high",
+    "notes": "Advanced LKM rootkits (Reptile, Diamorphine) hide themselves from lsmod by unlinking their module struct from the kernel's module list. If lsmod output differs from /proc/modules, a rootkit may be present. Use rkhunter, chkrootkit, or specialized tools like tyton for detection. Kernel module signing enforcement (CONFIG_MODULE_SIG_FORCE) is the best preventive control."
+  },
+  "severity": "critical",
+  "prevalence": "rare",
+  "threat_actors": ["Lazarus Group", "Equation Group", "APT28"],
+  "malware_families": ["Reptile LKM", "Diamorphine", "Necro LKM", "Suterusu", "BPFDoor (eBPF variant)"],
+  "false_positive_risk": "low",
+  "false_positive_notes": "Legitimate LKMs come from hardware vendors or DKMS-built drivers and should be attributable to a package. Out-of-tree modules for custom hardware are the main exception — document these. Any .ko file loaded from /tmp or /dev/shm is always malicious.",
+  "tags": ["linux", "kernel", "rootkit", "lkm", "ring0", "syscall-hooking", "critical", "advanced", "evasion"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1547.006 - Kernel Modules and Extensions",
+      "url": "https://attack.mitre.org/techniques/T1547/006/"
+    },
+    {
+      "title": "Reptile LKM Rootkit Analysis",
+      "url": "https://www.lacework.com/blog/linux-rootkit-attacks-are-increasing-here-is-what-to-look-for/"
+    },
+    {
+      "title": "Linux Kernel Rootkit Techniques - Sandfly Security",
+      "url": "https://www.sandflysecurity.com/blog/detecting-linux-kernel-rootkits-with-sandfly/"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-22",
+  "modified": "2024-06-01"
+}

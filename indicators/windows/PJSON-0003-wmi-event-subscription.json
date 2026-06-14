@@ -1,0 +1,64 @@
+{
+  "id": "PJSON-0003",
+  "name": "WMI Event Subscription",
+  "description": "Adversaries abuse the Windows Management Instrumentation (WMI) eventing system to establish fileless, registry-free persistence. A malicious WMI subscription consists of three objects: an EventFilter (the trigger condition), an EventConsumer (the payload), and a FilterToConsumerBinding (linking the two). This technique survives reboots and is stored entirely in the WMI repository, making it invisible to most persistence checkers that only examine the filesystem and registry.",
+  "platform": ["windows"],
+  "technique_id": "T1546.003",
+  "technique_name": "Event Triggered Execution: Windows Management Instrumentation Event Subscription",
+  "tactic": "persistence",
+  "subtechnique_of": "T1546",
+  "indicators": {
+    "file_paths": [
+      {
+        "path": "C:\\Windows\\System32\\wbem\\Repository\\",
+        "notes": "The WMI repository where subscriptions are stored. Modified timestamps can indicate recent changes."
+      }
+    ],
+    "wmi_subscriptions": [
+      {
+        "namespace": "root\\subscription",
+        "filter_pattern": "__EventFilter instances with Name values not matching known software",
+        "notes": "Query: SELECT * FROM __EventFilter"
+      },
+      {
+        "namespace": "root\\subscription",
+        "filter_pattern": "ActiveScriptEventConsumer with ScriptText containing PowerShell or encoded commands",
+        "notes": "This consumer type directly executes scripts — extremely high fidelity indicator"
+      },
+      {
+        "namespace": "root\\subscription",
+        "filter_pattern": "CommandLineEventConsumer with CommandLineTemplate pointing to temp/appdata",
+        "notes": "Executes arbitrary command lines"
+      }
+    ]
+  },
+  "detection": {
+    "powershell_detection": "# Enumerate all WMI event subscriptions in root\\subscription namespace\nWrite-Host '=== WMI Event Filters ===' -ForegroundColor Cyan\nGet-WMIObject -Namespace root\\subscription -Class __EventFilter | Select-Object Name, Query, QueryLanguage | Format-List\n\nWrite-Host '=== WMI Event Consumers ===' -ForegroundColor Cyan\nGet-WMIObject -Namespace root\\subscription -Class __EventConsumer | Select-Object * | Format-List\n\nWrite-Host '=== Filter-to-Consumer Bindings ===' -ForegroundColor Cyan\nGet-WMIObject -Namespace root\\subscription -Class __FilterToConsumerBinding | Select-Object Filter, Consumer | Format-List\n\n# Flag high-risk consumers\n$consumers = Get-WMIObject -Namespace root\\subscription -Class ActiveScriptEventConsumer\nif ($consumers) {\n    Write-Host '[!] ALERT: ActiveScriptEventConsumer instances found!' -ForegroundColor Red\n    $consumers | Select-Object Name, ScriptingEngine, ScriptText | Format-List\n}",
+    "sigma_rule": "title: WMI Event Subscription Created\nstatus: stable\ndescription: Detects creation of WMI event subscriptions used for persistence\nlogsource:\n    product: windows\n    service: wmi\ndetection:\n    selection:\n        EventID: 5861\n    condition: selection\nfalsepositives:\n    - Legitimate monitoring software (e.g. SCCM, some antivirus products)\nlevel: high",
+    "notes": "Sysmon Event ID 20 (WmiEvent filter), 21 (WmiEvent consumer), 22 (WmiEvent binding) are the gold standard for WMI persistence detection. Also check the WMI-Activity/Operational event log for activity from the WMI Provider Host (WmiPrvSE.exe)."
+  },
+  "severity": "critical",
+  "prevalence": "moderate",
+  "threat_actors": ["APT29", "APT33", "Turla", "FIN6"],
+  "malware_families": ["PowerSploit", "Empire", "Cobalt Strike", "Mandiant RedLine"],
+  "false_positive_risk": "low",
+  "false_positive_notes": "Very few legitimate applications create WMI subscriptions. SCCM and some enterprise monitoring tools are notable exceptions — baseline those specific filter/consumer names.",
+  "tags": ["wmi", "fileless", "registry-free", "advanced", "evasion"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1546.003 - WMI Event Subscription",
+      "url": "https://attack.mitre.org/techniques/T1546/003/"
+    },
+    {
+      "title": "Investigating WMI Attacks - FireEye",
+      "url": "https://www.mandiant.com/resources/blog/wmi-persistence-defense-evasion"
+    },
+    {
+      "title": "Sysmon WMI Event Logging",
+      "url": "https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-15",
+  "modified": "2024-06-01"
+}

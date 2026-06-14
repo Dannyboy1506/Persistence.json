@@ -1,0 +1,71 @@
+{
+  "id": "PJSON-0010",
+  "name": "Malicious Windows Service Creation",
+  "description": "Adversaries create new Windows services or modify existing ones to execute malicious binaries with SYSTEM-level privileges at boot or on demand. Services persist across reboots and run independently of user sessions, making them ideal for long-term implant hosting. Service creation can be achieved via sc.exe, PowerShell, the Win32 API, or by directly writing to the registry service hive. Services configured to start automatically (StartType=2) provide the highest persistence reliability.",
+  "platform": ["windows"],
+  "technique_id": "T1543.003",
+  "technique_name": "Create or Modify System Process: Windows Service",
+  "tactic": "persistence",
+  "subtechnique_of": "T1543",
+  "indicators": {
+    "registry_keys": [
+      {
+        "key": "HKLM\\SYSTEM\\CurrentControlSet\\Services\\<ServiceName>",
+        "suspicious_values": [
+          "ImagePath pointing to %TEMP%, %APPDATA%, or non-standard directories",
+          "ImagePath containing encoded commands or scripting interpreters (powershell, cmd, wscript)",
+          "Services with no Description or DisplayName set",
+          "Start value of 2 (AUTO_START) for unknown services"
+        ],
+        "notes": "Every service has a registry entry here. Key fields: ImagePath (binary path), Start (0=Boot,1=System,2=Auto,3=Manual,4=Disabled), Type (1=kernel,16=own process,32=shared process)"
+      }
+    ],
+    "file_paths": [
+      {
+        "path": "%TEMP%",
+        "pattern": "Service binaries or DLLs masquerading as system files",
+        "notes": "Legitimate services virtually never run from Temp directories"
+      },
+      {
+        "path": "C:\\Windows\\",
+        "pattern": "Service binaries with names similar to legitimate Windows services (e.g. 'svchost32.exe', 'lsass_.exe')",
+        "notes": "Name masquerading in the Windows directory is a high-confidence indicator"
+      }
+    ],
+    "services": [
+      {
+        "name_pattern": "Services with Display Name set to a single space or empty string",
+        "notes": "Common evasion trick to hide from casual review of services list"
+      },
+      {
+        "name_pattern": "Services with ImagePath referencing svchost.exe but with a ServiceDll in an unusual location",
+        "notes": "Malicious DLLs loaded via svchost are a common technique; check the ServiceDll registry value under Parameters subkey"
+      }
+    ]
+  },
+  "detection": {
+    "sigma_rule": "title: Suspicious Windows Service Installed\nstatus: stable\ndescription: Detects creation of new services with suspicious binary paths\nlogsource:\n    product: windows\n    service: system\ndetection:\n    selection:\n        EventID: 7045\n    suspicious_path:\n        ImagePath|contains:\n            - '\\Temp\\'\n            - '\\AppData\\'\n            - 'powershell'\n            - 'cmd.exe /c'\n            - 'mshta'\n            - 'wscript'\n            - 'regsvr32'\n            - 'rundll32'\n            - 'certutil'\n    condition: selection and suspicious_path\nfalsepositives:\n    - Security software and monitoring agents occasionally use non-standard paths\nlevel: high",
+    "powershell_detection": "# Enumerate all services and flag suspicious characteristics\nGet-WmiObject Win32_Service | ForEach-Object {\n    $svc = $_\n    $path = $svc.PathName\n    $flags = @()\n    if ($path -match '(temp|appdata|roaming|local\\\\temp)') { $flags += 'SuspiciousPath' }\n    if ($path -match '(powershell|cmd\\.exe /c|mshta|wscript|regsvr32|certutil)') { $flags += 'ScriptInterpreter' }\n    if (-not $svc.Description -and -not $svc.DisplayName) { $flags += 'NoMetadata' }\n    if ($svc.StartMode -eq 'Auto' -and $svc.State -ne 'Running' -and $svc.StartMode -ne 'Disabled') { $flags += 'AutoNotRunning' }\n    if ($flags) {\n        [PSCustomObject]@{\n            Name      = $svc.Name\n            Display   = $svc.DisplayName\n            Path      = $path\n            StartMode = $svc.StartMode\n            State     = $svc.State\n            Flags     = $flags -join ', '\n        }\n    }\n}",
+    "notes": "Windows Security Event 7045 (new service installed) is essential. Also monitor for sc.exe, PowerShell New-Service calls, and direct registry writes to HKLM\\SYSTEM\\CurrentControlSet\\Services via Sysmon. Check ServiceDll value under Parameters subkey for svchost-hosted services."
+  },
+  "severity": "critical",
+  "prevalence": "common",
+  "threat_actors": ["APT29", "APT41", "Wizard Spider", "FIN6", "Sandworm"],
+  "malware_families": ["Ryuk", "Conti", "BlackCat/ALPHV", "Cobalt Strike", "Metasploit"],
+  "false_positive_risk": "low",
+  "false_positive_notes": "New services installed outside of software installation windows are rare. Security tools (EDR agents, backup clients) are the main legitimate source. Maintain a list of approved service names and alert on all others.",
+  "tags": ["windows", "service", "system-level", "root-equivalent", "auto-start"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1543.003 - Windows Service",
+      "url": "https://attack.mitre.org/techniques/T1543/003/"
+    },
+    {
+      "title": "Windows Service Configuration - Microsoft Docs",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/services/service-configuration"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-20",
+  "modified": "2024-06-01"
+}

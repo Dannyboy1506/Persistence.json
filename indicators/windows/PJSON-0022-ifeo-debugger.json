@@ -1,0 +1,67 @@
+{
+  "id": "PJSON-0022",
+  "name": "Image File Execution Options (IFEO) Debugger Hijacking",
+  "description": "Adversaries abuse the Image File Execution Options (IFEO) registry key to intercept execution of any named executable on Windows. By setting a Debugger value under a target process name, Windows transparently passes execution of that process to the attacker-specified binary instead. This technique is used to hijack security tools (taskmgr.exe, regedit.exe, procexp.exe), accessibility features (sethc.exe, utilman.exe for sticky keys backdoors), and any frequently-run application. Combined with GlobalFlag and SilentProcessExit, it enables phantom process spawning that survives even when the trigger process exits.",
+  "platform": ["windows"],
+  "technique_id": "T1546.012",
+  "technique_name": "Event Triggered Execution: Image File Execution Options Injection",
+  "tactic": "persistence",
+  "subtechnique_of": "T1546",
+  "indicators": {
+    "registry_keys": [
+      {
+        "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\<ProcessName>",
+        "value_name": "Debugger",
+        "suspicious_values": [
+          "cmd.exe, powershell.exe, or any non-debugger executable",
+          "Paths to unknown binaries",
+          "Entries for accessibility executables: sethc.exe, utilman.exe, osk.exe, magnify.exe, narrator.exe, displayswitch.exe"
+        ],
+        "notes": "Any Debugger value for non-development processes is suspicious. Accessibility EXE entries create RDP backdoors accessible pre-authentication via the Ease of Access button on the login screen."
+      },
+      {
+        "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options\\<ProcessName>",
+        "value_name": "GlobalFlag",
+        "suspicious_values": ["512 (0x200) — enables silent exit monitoring"],
+        "notes": "Combined with MonitorProcess in SilentProcessExit subkey, enables stealth process spawning when the target exits"
+      },
+      {
+        "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SilentProcessExit\\<ProcessName>",
+        "value_name": "MonitorProcess",
+        "suspicious_values": [
+          "Any executable path — causes this process to spawn when the monitored process exits"
+        ],
+        "notes": "The SilentProcessExit mechanism is less known than Debugger hijacking and is frequently missed by automated detection tools"
+      }
+    ]
+  },
+  "detection": {
+    "sigma_rule": "title: IFEO Debugger Value Set for Non-Development Process\nstatus: stable\ndescription: Detects Debugger value set under IFEO for suspicious target processes\nlogsource:\n    product: windows\n    category: registry_set\ndetection:\n    selection:\n        TargetObject|contains: '\\Image File Execution Options\\'\n        TargetObject|endswith: '\\Debugger'\n    filter_vs:\n        Details|contains:\n            - 'vsjitdebugger'\n            - 'WerFault'\n            - 'ntsd'\n    condition: selection and not filter_vs\nfalsepositives:\n    - Legitimate debugging setup by developers\nlevel: high",
+    "powershell_detection": "$ifeoKey = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Image File Execution Options'\n$sensitiveExes = @('sethc.exe','utilman.exe','osk.exe','magnify.exe','narrator.exe','displayswitch.exe','taskmgr.exe','regedit.exe','cmd.exe')\n$legitimateDebuggers = @('vsjitdebugger.exe','ntsd.exe','windbg.exe','cdb.exe','werfault.exe')\n\nGet-ChildItem $ifeoKey -ErrorAction SilentlyContinue | ForEach-Object {\n    $proc = $_.PSChildName\n    $debugger = (Get-ItemProperty $_.PSPath -Name Debugger -ErrorAction SilentlyContinue).Debugger\n    if ($debugger) {\n        $isLegitDebugger = $legitimateDebuggers | Where-Object { $debugger -like \"*$_*\" }\n        $isSensitiveTarget = $sensitiveExes | Where-Object { $proc -ieq $_ }\n        $severity = if ($isSensitiveTarget) { 'CRITICAL' } elseif (-not $isLegitDebugger) { 'HIGH' } else { 'INFO' }\n        [PSCustomObject]@{\n            Target   = $proc\n            Debugger = $debugger\n            Severity = $severity\n        }\n    }\n} | Sort-Object Severity | Format-Table -AutoSize\n\n# Check SilentProcessExit\n$speKey = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SilentProcessExit'\nif (Test-Path $speKey) {\n    Write-Warning '[!] SilentProcessExit entries found:'\n    Get-ChildItem $speKey | ForEach-Object {\n        $monitor = (Get-ItemProperty $_.PSPath -Name MonitorProcess -ErrorAction SilentlyContinue).MonitorProcess\n        if ($monitor) { Write-Warning \"  $($_.PSChildName) -> $monitor\" }\n    }\n}",
+    "notes": "The sticky keys backdoor (sethc.exe -> cmd.exe) is one of the oldest and most-used techniques for RDP backdoor access — check this first. It provides SYSTEM-level command prompt accessible from the login screen without credentials. Sysmon Event ID 13 (registry value set) with IFEO path filters is the best detection approach."
+  },
+  "severity": "critical",
+  "prevalence": "common",
+  "threat_actors": ["APT3", "APT41", "various ransomware groups pre-encryption"],
+  "malware_families": ["Various post-exploitation frameworks", "manual attacker actions"],
+  "false_positive_risk": "low",
+  "false_positive_notes": "Legitimate debugger entries (Visual Studio JIT debugger: vsjitdebugger.exe) are the only common false positive. Any entry for accessibility executables (sethc.exe, utilman.exe) is virtually always malicious.",
+  "tags": ["windows", "ifeo", "debugger", "sticky-keys", "rdp-backdoor", "defense-evasion", "accessibility"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1546.012 - Image File Execution Options Injection",
+      "url": "https://attack.mitre.org/techniques/T1546/012/"
+    },
+    {
+      "title": "Sticky Keys Backdoor - SANS",
+      "url": "https://www.sans.org/blog/sticky-keys-backdoor/"
+    },
+    {
+      "title": "SilentProcessExit Persistence - Oddvar Moe",
+      "url": "https://oddvar.moe/2018/04/10/persistence-using-globalflags-in-image-file-execution-options-hidden-from-autoruns-exe/"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-22",
+  "modified": "2024-06-01"
+}

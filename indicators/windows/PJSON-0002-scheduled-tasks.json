@@ -1,0 +1,71 @@
+{
+  "id": "PJSON-0002",
+  "name": "Scheduled Task Abuse",
+  "description": "Adversaries create or hijack scheduled tasks to execute malicious payloads automatically at defined intervals, at logon, or during system events. Tasks can be created via schtasks.exe, Task Scheduler API, or by dropping XML files directly into the task store, making them harder to detect than Run key entries.",
+  "platform": ["windows"],
+  "technique_id": "T1053.005",
+  "technique_name": "Scheduled Task/Job: Scheduled Task",
+  "tactic": "persistence",
+  "subtechnique_of": "T1053",
+  "indicators": {
+    "registry_keys": [
+      {
+        "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Schedule\\TaskCache\\Tasks",
+        "suspicious_values": [
+          "tasks with no corresponding file in C:\\Windows\\System32\\Tasks\\"
+        ],
+        "notes": "Orphaned registry entries can indicate task hiding techniques"
+      }
+    ],
+    "file_paths": [
+      {
+        "path": "C:\\Windows\\System32\\Tasks\\",
+        "pattern": "Tasks with random-looking names or located in non-Microsoft subfolders",
+        "notes": "Legitimate Microsoft tasks live in subfolders like \\Microsoft\\Windows\\. User-created tasks at the root are suspicious."
+      },
+      {
+        "path": "C:\\Windows\\SysWOW64\\Tasks\\",
+        "notes": "32-bit task store; less commonly monitored"
+      }
+    ],
+    "scheduled_tasks": [
+      {
+        "name_pattern": "Tasks with names mimicking Windows built-ins (e.g. 'Windows Update', 'MicrosoftEdge')",
+        "notes": "Typosquatting of legitimate task names is a common evasion technique"
+      },
+      {
+        "name_pattern": "Tasks with no description or publisher field",
+        "notes": "Legitimate Microsoft tasks always have these populated"
+      },
+      {
+        "name_pattern": "Tasks executing from %TEMP%, %APPDATA%, or user-writable directories",
+        "notes": "High-confidence indicator of malicious activity"
+      }
+    ]
+  },
+  "detection": {
+    "sigma_rule": "title: Suspicious Scheduled Task Creation\nstatus: stable\ndescription: Detects creation of scheduled tasks with suspicious characteristics\nlogsource:\n    product: windows\n    service: security\ndetection:\n    selection:\n        EventID: 4698\n    suspicious_path:\n        TaskContent|contains:\n            - '\\AppData\\'\n            - '\\Temp\\'\n            - 'powershell'\n            - 'cmd /c'\n            - 'wscript'\n            - 'mshta'\n            - 'regsvr32'\n            - 'rundll32'\n    condition: selection and suspicious_path\nfalsepositives:\n    - Some legitimate installers create tasks pointing to AppData\nlevel: high",
+    "powershell_detection": "# Find scheduled tasks with suspicious action paths\nGet-ScheduledTask | Where-Object { $_.State -ne 'Disabled' } | ForEach-Object {\n    $task = $_\n    $actions = $task.Actions\n    foreach ($action in $actions) {\n        $exe = $action.Execute\n        $args = $action.Arguments\n        $combined = \"$exe $args\".ToLower()\n        $suspicious = $combined -match '(appdata|temp|roaming|powershell.*-e|cmd.*/c|mshta|wscript|regsvr32|rundll32)'\n        if ($suspicious) {\n            [PSCustomObject]@{\n                TaskName  = $task.TaskName\n                TaskPath  = $task.TaskPath\n                Execute   = $exe\n                Arguments = $args\n                Author    = $task.Principal.UserId\n                State     = $task.State\n            }\n        }\n    }\n}",
+    "notes": "Enable Windows Security Event 4698 (task created) and 4702 (task updated). Also monitor schtasks.exe and TaskScheduler API calls via Sysmon Event ID 1 with parent process analysis."
+  },
+  "severity": "high",
+  "prevalence": "common",
+  "threat_actors": ["APT29", "APT32", "Wizard Spider", "TA505"],
+  "malware_families": ["Ryuk", "Cobalt Strike", "QakBot", "BazarLoader"],
+  "false_positive_risk": "medium",
+  "false_positive_notes": "Many legitimate applications (backup software, update managers) create scheduled tasks. Baseline expected tasks on a clean image and diff against running systems.",
+  "tags": ["scheduled-task", "windows", "lolbas", "fileless-capable"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1053.005 - Scheduled Task",
+      "url": "https://attack.mitre.org/techniques/T1053/005/"
+    },
+    {
+      "title": "Hunting for Persistence in Windows - Part 1",
+      "url": "https://eventlogxp.com/blog/hunting-for-persistence-windows-scheduled-tasks/"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-15",
+  "modified": "2024-06-01"
+}

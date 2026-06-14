@@ -1,0 +1,80 @@
+{
+  "id": "PJSON-0016",
+  "name": "Malicious Browser Extension",
+  "description": "Adversaries install malicious browser extensions to achieve persistent access to browser sessions, cookies, saved credentials, browsing history, and MFA tokens. Extensions run with elevated privileges inside the browser process, can intercept all HTTP/S traffic, and survive reboots. They can be installed via store abuse, sideloading from disk, forced installation via enterprise policies, or bundled with other software. Because browsers are always open on modern workstations, malicious extensions represent a continuously active implant capable of real-time credential theft.",
+  "platform": ["windows", "linux", "macos", "cross-platform"],
+  "technique_id": "T1176",
+  "technique_name": "Browser Extensions",
+  "tactic": "persistence",
+  "indicators": {
+    "file_paths": [
+      {
+        "path": "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\Default\\Extensions\\",
+        "pattern": "Extension directories with IDs not in the Chrome Web Store or enterprise allowlist",
+        "notes": "Each extension is a directory named by its CRX ID. Check manifest.json inside for permissions and background scripts."
+      },
+      {
+        "path": "%APPDATA%\\Mozilla\\Firefox\\Profiles\\<profile>\\extensions\\",
+        "pattern": ".xpi files or extension directories not from addons.mozilla.org",
+        "notes": "Firefox extensions. Sideloaded .xpi files bypass the store entirely."
+      },
+      {
+        "path": "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\Default\\Extensions\\",
+        "notes": "Edge (Chromium) extension directory; same structure as Chrome"
+      },
+      {
+        "path": "~/Library/Application Support/Google/Chrome/Default/Extensions/",
+        "notes": "Chrome extensions on macOS"
+      },
+      {
+        "path": "~/.config/google-chrome/Default/Extensions/",
+        "notes": "Chrome extensions on Linux"
+      }
+    ],
+    "registry_keys": [
+      {
+        "key": "HKLM\\SOFTWARE\\Policies\\Google\\Chrome\\ExtensionInstallForcelist",
+        "suspicious_values": [
+          "Extension IDs not in the organization's approved list"
+        ],
+        "notes": "Force-installed extensions via Group Policy; adversaries with GPO write access can push extensions to all domain machines"
+      },
+      {
+        "key": "HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\ExtensionInstallForcelist",
+        "suspicious_values": [
+          "Extension IDs not in the organization's approved list"
+        ],
+        "notes": "Same mechanism for Edge"
+      }
+    ]
+  },
+  "detection": {
+    "bash_detection": "#!/bin/bash\n# Audit Chrome extensions across all user profiles (Linux)\nCHROME_BASE=\"$HOME/.config/google-chrome\"\n\nfor profile_dir in \"$CHROME_BASE\"/*/Extensions/*/; do\n    manifest=\"$profile_dir/$(ls $profile_dir | head -1)/manifest.json\"\n    [ -f \"$manifest\" ] || continue\n    \n    name=$(python3 -c \"import json,sys; d=json.load(open('$manifest')); print(d.get('name','?'))\" 2>/dev/null)\n    perms=$(python3 -c \"import json,sys; d=json.load(open('$manifest')); print(','.join(d.get('permissions',[])))\" 2>/dev/null)\n    ext_id=$(basename $(dirname $profile_dir))\n    \n    # Flag high-risk permissions\n    if echo \"$perms\" | grep -Eiq '(webRequest|tabs|cookies|storage|<all_urls>|http)'; then\n        echo \"[!] HIGH-RISK PERMISSIONS: $name ($ext_id)\"\n        echo \"    Permissions: $perms\"\n    else\n        echo \"    OK: $name ($ext_id)\"\n    fi\ndone",
+    "powershell_detection": "# Audit Chrome extensions on Windows\n$chromePath = \"$env:LOCALAPPDATA\\Google\\Chrome\\User Data\"\nif (-not (Test-Path $chromePath)) { Write-Host 'Chrome not found'; return }\n\n$highRiskPerms = @('webRequest','tabs','cookies','<all_urls>','http://*/*','https://*/*','storage','identity','browsingData')\n\nGet-ChildItem \"$chromePath\\*\\Extensions\\*\" -Directory -ErrorAction SilentlyContinue | ForEach-Object {\n    $extId = $_.Name\n    $manifest = Get-ChildItem $_.FullName -Filter 'manifest.json' -Recurse | Select-Object -First 1\n    if ($manifest) {\n        $m = Get-Content $manifest.FullName | ConvertFrom-Json -ErrorAction SilentlyContinue\n        $perms = $m.permissions -join ', '\n        $risky = $highRiskPerms | Where-Object { $perms -like \"*$_*\" }\n        [PSCustomObject]@{\n            ID          = $extId\n            Name        = $m.name\n            Version     = $m.version\n            Permissions = $perms\n            HighRisk    = if ($risky) { $risky -join ', ' } else { 'None' }\n        }\n    }\n} | Sort-Object HighRisk -Descending | Format-Table -AutoSize",
+    "notes": "Focus on extensions with permissions: webRequest (traffic interception), cookies (session theft), <all_urls> (universal access), and tabs (browsing visibility). Extensions with background service workers that connect to external IPs are especially suspicious. Compare installed extension IDs against your approved allowlist."
+  },
+  "severity": "high",
+  "prevalence": "common",
+  "threat_actors": ["Kimsuky", "various eCrime actors", "EXOTIC LILY"],
+  "malware_families": ["ChromeLoader", "Rhadamanthys stealer", "DarkGate", "various infostealer bundles"],
+  "false_positive_risk": "high",
+  "false_positive_notes": "Most users have numerous legitimate browser extensions. Baseline all extensions in your environment against an approved list. Focus detection on extensions with very broad permissions (<all_urls>, webRequest) that are not in the Chrome/Edge/Firefox store, or that were recently installed around a phishing event.",
+  "tags": ["browser", "extension", "cross-platform", "credential-theft", "user-land", "mfa-bypass"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1176 - Browser Extensions",
+      "url": "https://attack.mitre.org/techniques/T1176/"
+    },
+    {
+      "title": "ChromeLoader Malware Analysis - Red Canary",
+      "url": "https://redcanary.com/blog/chromeloader/"
+    },
+    {
+      "title": "Malicious Chrome Extensions - SANS",
+      "url": "https://isc.sans.edu/diary/Malicious+Chrome+Extensions/28722"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-21",
+  "modified": "2024-06-01"
+}

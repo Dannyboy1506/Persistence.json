@@ -1,0 +1,88 @@
+{
+  "id": "PJSON-0004",
+  "name": "Linux Cron Job Persistence",
+  "description": "Adversaries plant malicious cron jobs to schedule recurring execution of payloads on Linux systems. Cron is available on virtually every Linux distribution and supports both system-wide and per-user job definitions. The multiple locations where cron jobs can be defined make comprehensive auditing difficult — attackers exploit this by hiding jobs in less-examined paths like /etc/cron.d/ or by using non-obvious scheduling syntax.",
+  "platform": ["linux"],
+  "technique_id": "T1053.003",
+  "technique_name": "Scheduled Task/Job: Cron",
+  "tactic": "persistence",
+  "subtechnique_of": "T1053",
+  "indicators": {
+    "cron_jobs": [
+      {
+        "path": "/etc/crontab",
+        "notes": "System-wide crontab; requires root to modify. Every entry should be known and documented."
+      },
+      {
+        "path": "/etc/cron.d/",
+        "pattern": "Files not associated with installed packages",
+        "notes": "Drop-in directory; files here are silently ignored if they have wrong permissions (should be 644, owned by root)"
+      },
+      {
+        "path": "/etc/cron.hourly/",
+        "notes": "Scripts run hourly; executable bit required"
+      },
+      {
+        "path": "/etc/cron.daily/",
+        "notes": "Scripts run daily"
+      },
+      {
+        "path": "/etc/cron.weekly/",
+        "notes": "Scripts run weekly"
+      },
+      {
+        "path": "/etc/cron.monthly/",
+        "notes": "Scripts run monthly"
+      },
+      {
+        "path": "/var/spool/cron/crontabs/",
+        "pattern": "Per-user crontabs; filename is the username",
+        "notes": "Examine all files, especially for service accounts that should not have cron jobs"
+      },
+      {
+        "path": "/var/spool/cron/",
+        "notes": "Alternative per-user crontab location on some distributions (e.g. Red Hat/CentOS)"
+      }
+    ],
+    "file_paths": [
+      {
+        "path": "/tmp/",
+        "pattern": "Hidden files (dot-prefixed) or files with random names that are referenced in cron jobs",
+        "notes": "/tmp is world-writable; payloads stored here are transient but may be re-downloaded"
+      },
+      {
+        "path": "/dev/shm/",
+        "notes": "Memory-mapped filesystem; files here don't persist across reboots but are invisible to disk forensics tools"
+      }
+    ]
+  },
+  "detection": {
+    "bash_detection": "#!/bin/bash\n# Enumerate all cron job locations and flag suspicious entries\n\nSUSPICIOUS_PATTERNS='(curl|wget|nc|ncat|bash -i|/tmp/|/dev/shm|base64 -d|python.*-c|perl.*-e)'\n\necho '=== System Crontabs ==='\nfor f in /etc/crontab /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/*; do\n    [ -f \"$f\" ] || continue\n    matches=$(grep -Eih \"$SUSPICIOUS_PATTERNS\" \"$f\" 2>/dev/null)\n    if [ -n \"$matches\" ]; then\n        echo \"[!] SUSPICIOUS: $f\"\n        echo \"$matches\"\n        echo '---'\n    fi\ndone\n\necho '=== User Crontabs ==='\nfor crontab_dir in /var/spool/cron/crontabs /var/spool/cron; do\n    [ -d \"$crontab_dir\" ] || continue\n    for f in \"$crontab_dir\"/*; do\n        [ -f \"$f\" ] || continue\n        user=$(basename \"$f\")\n        matches=$(grep -Eih \"$SUSPICIOUS_PATTERNS\" \"$f\" 2>/dev/null)\n        if [ -n \"$matches\" ]; then\n            echo \"[!] Suspicious cron entry for user '$user':\"\n            echo \"$matches\"\n            echo '---'\n        fi\n    done\ndone\n\necho '=== Recently Modified Cron Files (last 7 days) ==='\nfind /etc/cron* /var/spool/cron -type f -mtime -7 2>/dev/null | while read f; do\n    echo \"[!] Recently modified: $f ($(stat -c '%y' $f))\"\ndone",
+    "sigma_rule": "title: Cron Job Created or Modified by Non-Root Process\nstatus: experimental\ndescription: Detects writes to cron directories by non-cron processes\nlogsource:\n    product: linux\n    category: file_event\ndetection:\n    selection:\n        TargetFilename|startswith:\n            - '/etc/cron'\n            - '/var/spool/cron'\n    filter_legit:\n        Image|contains:\n            - '/usr/bin/crontab'\n            - '/usr/sbin/cron'\n    condition: selection and not filter_legit\nfalsepositives:\n    - Configuration management tools (Ansible, Puppet, Chef)\nlevel: medium",
+    "notes": "Also audit /etc/cron.allow and /etc/cron.deny to understand which users are permitted to schedule cron jobs. Consider using auditd rules to monitor writes to all cron-related paths."
+  },
+  "severity": "high",
+  "prevalence": "common",
+  "threat_actors": ["TeamTNT", "Rocke", "Kinsing"],
+  "malware_families": ["XMRig cryptominer droppers", "Reptile rootkit", "Tsunami botnet"],
+  "false_positive_risk": "medium",
+  "false_positive_notes": "Legitimate system packages, backup tools, and configuration management systems (Ansible, Puppet) frequently write to cron directories. Maintain a package-based allowlist and flag only entries not attributable to an installed package.",
+  "tags": ["linux", "cron", "scheduler", "cryptominer-favorite", "cloud"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1053.003 - Cron",
+      "url": "https://attack.mitre.org/techniques/T1053/003/"
+    },
+    {
+      "title": "Linux Persistence Techniques - HackTricks",
+      "url": "https://book.hacktricks.xyz/linux-hardening/privilege-escalation#scheduled-cron-jobs"
+    },
+    {
+      "title": "TeamTNT Using Cron for Cloud Cryptominer Persistence",
+      "url": "https://www.trendmicro.com/en_us/research/21/b/teamtnt-now-deploying-ddos-capable-irc-bot-tnt-miner.html"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-15",
+  "modified": "2024-06-01"
+}

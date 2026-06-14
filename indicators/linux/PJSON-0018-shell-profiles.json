@@ -1,0 +1,80 @@
+{
+  "id": "PJSON-0018",
+  "name": "Shell Profile and RC File Persistence",
+  "description": "Adversaries append malicious commands to shell initialization files (.bashrc, .bash_profile, .profile, .zshrc, /etc/profile.d/) to execute code whenever a user opens a shell session or logs in. These files are read by the shell interpreter at startup, making any modification immediately persistent. This technique requires only user-level privileges for per-user files, works on any Unix-like system, and is commonly used by cryptominers, RATs, and supply-chain attacks targeting developer workstations where shells are opened constantly.",
+  "platform": ["linux", "macos"],
+  "technique_id": "T1546.004",
+  "technique_name": "Event Triggered Execution: Unix Shell Configuration Modification",
+  "tactic": "persistence",
+  "subtechnique_of": "T1546",
+  "indicators": {
+    "file_paths": [
+      {
+        "path": "~/.bashrc",
+        "notes": "Executed for every interactive non-login bash shell. Most commonly targeted because it runs on every terminal open."
+      },
+      {
+        "path": "~/.bash_profile",
+        "notes": "Executed for login bash shells (SSH sessions, console logins). Often sources .bashrc."
+      },
+      {
+        "path": "~/.profile",
+        "notes": "Executed by login shells for any POSIX-compatible shell; used when bash_profile is absent"
+      },
+      {
+        "path": "~/.zshrc",
+        "notes": "Equivalent to .bashrc for Zsh; default shell on macOS Catalina+"
+      },
+      {
+        "path": "~/.zprofile",
+        "notes": "Login shell equivalent for Zsh; runs before .zshrc"
+      },
+      {
+        "path": "~/.config/fish/config.fish",
+        "notes": "Fish shell configuration; used on many developer workstations"
+      },
+      {
+        "path": "/etc/profile",
+        "notes": "System-wide profile; requires root. Runs for all users' login shells."
+      },
+      {
+        "path": "/etc/profile.d/",
+        "pattern": "*.sh files not attributable to installed packages",
+        "notes": "Drop-in directory for system-wide shell init scripts. Highly effective: affects all users."
+      },
+      {
+        "path": "/etc/bash.bashrc",
+        "notes": "System-wide bashrc (Debian/Ubuntu); runs for all interactive shells"
+      },
+      {
+        "path": "/etc/zsh/zshrc",
+        "notes": "System-wide zshrc (Debian); affects all Zsh users"
+      }
+    ]
+  },
+  "detection": {
+    "bash_detection": "#!/bin/bash\n# Audit shell profile files for suspicious content\nSUSPICIOUS='(curl|wget|nc |ncat|bash -i|python.*-c|perl.*-e|/tmp/|/dev/shm|base64 -d|eval|exec)'\n\necho '=== Per-User Shell Profiles ==='\ngetent passwd | awk -F: '$3 >= 1000 { print $6 }' | while read home; do\n    for f in \\\n        \"$home/.bashrc\" \\\n        \"$home/.bash_profile\" \\\n        \"$home/.profile\" \\\n        \"$home/.zshrc\" \\\n        \"$home/.zprofile\" \\\n        \"$home/.config/fish/config.fish\"; do\n        [ -f \"$f\" ] || continue\n        matches=$(grep -En \"$SUSPICIOUS\" \"$f\" 2>/dev/null)\n        if [ -n \"$matches\" ]; then\n            echo \"[!] Suspicious content in $f:\"\n            echo \"$matches\"\n            echo '---'\n        fi\n    done\ndone\n\necho ''\necho '=== System-Wide Shell Init Files ==='\nfor f in /etc/profile /etc/bash.bashrc /etc/zsh/zshrc; do\n    [ -f \"$f\" ] || continue\n    matches=$(grep -En \"$SUSPICIOUS\" \"$f\" 2>/dev/null)\n    if [ -n \"$matches\" ]; then\n        echo \"[!] $f:\"\n        echo \"$matches\"\n    fi\ndone\n\nfor f in /etc/profile.d/*.sh; do\n    [ -f \"$f\" ] || continue\n    pkg=$(dpkg -S \"$f\" 2>/dev/null | cut -d: -f1 || rpm -qf \"$f\" 2>/dev/null || echo 'UNPACKAGED')\n    matches=$(grep -En \"$SUSPICIOUS\" \"$f\" 2>/dev/null)\n    if [ \"$pkg\" = 'UNPACKAGED' ] || [ -n \"$matches\" ]; then\n        echo \"[!] $f (Package: $pkg)\"\n        [ -n \"$matches\" ] && echo \"$matches\"\n    fi\ndone\n\necho ''\necho '=== Recently Modified Profile Files ==='\nfind /home /root /etc/profile* /etc/bash* /etc/zsh -name '.*rc' -o -name '.*profile' -o -name '*.sh' 2>/dev/null | \\\n    xargs -I{} find {} -mtime -7 2>/dev/null | while read f; do\n        echo \"[!] $f (modified: $(stat -c '%y' $f))\"\n    done",
+    "sigma_rule": "title: Shell Profile File Modified\nstatus: experimental\ndescription: Detects writes to shell initialization files outside of package management\nlogsource:\n    product: linux\n    category: file_event\ndetection:\n    selection:\n        TargetFilename|endswith:\n            - '.bashrc'\n            - '.bash_profile'\n            - '.profile'\n            - '.zshrc'\n            - '.zprofile'\n    filter_pkg:\n        Image|contains:\n            - 'dpkg'\n            - 'rpm'\n    condition: selection and not filter_pkg\nfalsepositives:\n    - Users legitimately editing their shell config\n    - Dotfile managers (chezmoi, stow)\nlevel: medium",
+    "notes": "Detection is tricky because users legitimately edit these files. Focus on: (1) system-wide files (/etc/profile.d/) being modified by non-package-manager processes, (2) content matches for network tools (curl, wget, nc) or encoding (base64), and (3) files modified outside working hours or by processes other than text editors. Auditd rules on these file paths provide the best coverage."
+  },
+  "severity": "medium",
+  "prevalence": "common",
+  "threat_actors": ["TeamTNT", "Rocke", "various cryptominer campaigns"],
+  "malware_families": ["XMRig dropper scripts", "Doki malware", "various bash-based backdoors"],
+  "false_positive_risk": "high",
+  "false_positive_notes": "Shell profiles are frequently and legitimately modified by users, dotfile managers, and package managers. Alert on system-wide files first (higher confidence), and use content matching for network tools rather than mere file modification events.",
+  "tags": ["linux", "macos", "shell", "bash", "zsh", "user-land", "developer-target", "cryptominer-favorite"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1546.004 - Unix Shell Configuration Modification",
+      "url": "https://attack.mitre.org/techniques/T1546/004/"
+    },
+    {
+      "title": "TeamTNT Shell Profile Abuse for Cryptomining",
+      "url": "https://unit42.paloaltonetworks.com/teamtnt-cryptojacking-watchdog-masquerading/"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-21",
+  "modified": "2024-06-01"
+}

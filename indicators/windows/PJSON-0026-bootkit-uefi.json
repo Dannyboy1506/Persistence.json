@@ -1,0 +1,72 @@
+{
+  "id": "PJSON-0026",
+  "name": "Bootkit and Pre-OS Persistence (MBR/VBR/UEFI)",
+  "description": "Adversaries modify the Master Boot Record (MBR), Volume Boot Record (VBR), or UEFI firmware/EFI System Partition to achieve persistence that executes before the operating system loads. Bootkits are the most deeply persistent malware class: they survive OS reinstallation, are invisible to OS-level security tools, and can subvert the entire trust chain from boot to OS. UEFI bootkits (the current frontier) persist in firmware or the EFI System Partition (ESP) and can survive disk replacement. Secure Boot is the primary defensive control, but vulnerabilities in the Secure Boot implementation itself have been exploited.",
+  "platform": ["windows", "linux"],
+  "technique_id": "T1542.003",
+  "technique_name": "Pre-OS Boot: Bootkit",
+  "tactic": "persistence",
+  "subtechnique_of": "T1542",
+  "indicators": {
+    "file_paths": [
+      {
+        "path": "\\EFI\\Microsoft\\Boot\\bootmgfw.efi",
+        "pattern": "EFI boot manager with unexpected hash",
+        "notes": "Located on the EFI System Partition (ESP). UEFI bootkits replace or patch this file. Compare hash against known-good Microsoft-signed binary."
+      },
+      {
+        "path": "\\EFI\\Boot\\bootx64.efi",
+        "pattern": "Fallback EFI bootloader with unexpected hash or additional .efi files in this directory",
+        "notes": "The fallback bootloader path; adversaries plant .efi files here that are loaded before the OS."
+      },
+      {
+        "path": "\\EFI\\",
+        "pattern": "Unexpected vendor directories or .efi files from unknown vendors",
+        "notes": "The ESP should only contain known bootloader entries. Unknown .efi files are high-confidence malicious."
+      }
+    ],
+    "registry_keys": [
+      {
+        "key": "HKLM\\BCD00000000",
+        "suspicious_values": [
+          "Boot entries pointing to unexpected paths",
+          "testsigning enabled (value: Yes in bcdedit /enum)"
+        ],
+        "notes": "BCD (Boot Configuration Data) is stored as a registry hive on the ESP. Modifications here change what gets loaded at boot. Check with: bcdedit /enum all"
+      }
+    ]
+  },
+  "detection": {
+    "powershell_detection": "# Check Secure Boot status and Boot Configuration Data\nWrite-Host '=== Secure Boot Status ==='\nConfirm-SecureBootUEFI -ErrorAction SilentlyContinue | ForEach-Object { Write-Host \"Secure Boot Enabled: $_\" }\n\nWrite-Host ''\nWrite-Host '=== Boot Configuration Data ==='\nbcdedit /enum all\n\nWrite-Host ''\nWrite-Host '=== EFI System Partition Contents ==='\n# Mount ESP if not already mounted\n$esp = Get-Partition | Where-Object { $_.GptType -eq '{c12a7328-f81f-11d2-ba4b-00a0c93ec93b}' } | Select-Object -First 1\nif ($esp) {\n    $drive = $esp | Get-Volume\n    Write-Host \"ESP Volume: $($drive.DriveLetter)\"\n    if ($drive.DriveLetter) {\n        Get-ChildItem \"$($drive.DriveLetter):\\EFI\" -Recurse -ErrorAction SilentlyContinue | ForEach-Object {\n            $hash = (Get-FileHash $_.FullName -Algorithm SHA256 -ErrorAction SilentlyContinue).Hash\n            [PSCustomObject]@{\n                Path     = $_.FullName\n                Size     = $_.Length\n                Modified = $_.LastWriteTime\n                SHA256   = $hash\n            }\n        }\n    }\n}\n\nWrite-Host ''\nWrite-Host '=== Test Signing Status ==='\n$ts = (bcdedit /enum '{current}') -match 'testsigning'\nif ($ts -match 'Yes') { Write-Warning '[!] Test signing is ENABLED - DSE may be bypassed' } else { Write-Host 'Test signing: Off (good)' }",
+    "bash_detection": "#!/bin/bash\n# Check for bootkit indicators on Linux\n\necho '=== UEFI Secure Boot Status ==='\nif command -v mokutil &>/dev/null; then\n    mokutil --sb-state 2>/dev/null\nelse\n    cat /sys/firmware/efi/efivars/SecureBoot-* 2>/dev/null | od -An -tx1 | tail -1 || echo 'Cannot determine Secure Boot state'\nfi\n\necho ''\necho '=== EFI System Partition Contents ==='\nESP=$(findmnt -n -o SOURCE /boot/efi 2>/dev/null || findmnt -n -o SOURCE /efi 2>/dev/null)\nif [ -n \"$ESP\" ]; then\n    echo \"ESP device: $ESP\"\n    find /boot/efi /efi -name '*.efi' 2>/dev/null | while read f; do\n        echo \"  $f | $(stat -c '%y' $f) | $(sha256sum $f | cut -d' ' -f1)\"\n    done\nfi\n\necho ''\necho '=== GRUB Configuration ==='\nfor f in /boot/grub/grub.cfg /boot/grub2/grub.cfg; do\n    [ -f \"$f\" ] || continue\n    echo \"[*] $f\"\n    grep -E '(set root|linux|initrd|menuentry)' \"$f\" | head -20\ndone\n\necho ''\necho '=== MBR Check (first 512 bytes signature) ==='\nDISK=$(lsblk -d -o NAME,TYPE | awk '$2==\"disk\"{print \"/dev/\"$1}' | head -1)\nif [ -n \"$DISK\" ]; then\n    echo \"Checking MBR on $DISK\"\n    dd if=\"$DISK\" bs=512 count=1 2>/dev/null | sha256sum\n    echo '  (Compare against known-good baseline)'\nfi",
+    "notes": "UEFI bootkit detection requires comparison against known-good firmware/EFI binary hashes. Microsoft's Secure Boot Forbidden Signature Database (dbx) updates block known-malicious UEFI binaries. Tools: BootScan, CHIPSEC (for firmware analysis), ESET UEFI Scanner. For incident response: memory forensics (Volatility with UEFI profiles) and firmware extraction via SPI flash programmer."
+  },
+  "severity": "critical",
+  "prevalence": "rare",
+  "threat_actors": ["Equation Group (EquationDrug/GrayFish)", "APT41 (MoonBounce)", "Lazarus Group (CosmicStrand)", "Fancy Bear (LoJax)"],
+  "malware_families": ["BlackLotus UEFI bootkit", "MoonBounce", "CosmicStrand", "LoJax", "ESPecter"],
+  "false_positive_risk": "low",
+  "false_positive_notes": "EFI binaries should be limited to known OS bootloaders and signed by Microsoft or the OEM. Any unexpected .efi file or modification to bootmgfw.efi hash is critical. Dual-boot systems will have additional legitimate EFI entries (GRUB, shim) — document these as part of the baseline.",
+  "tags": ["windows", "linux", "uefi", "bootkit", "firmware", "pre-os", "critical", "advanced", "nation-state"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1542.003 - Bootkit",
+      "url": "https://attack.mitre.org/techniques/T1542/003/"
+    },
+    {
+      "title": "BlackLotus UEFI Bootkit Analysis - ESET",
+      "url": "https://www.welivesecurity.com/2023/03/01/blacklotus-uefi-bootkit-myth-confirmed/"
+    },
+    {
+      "title": "CosmicStrand UEFI Rootkit - Kaspersky",
+      "url": "https://securelist.com/cosmicstrand-uefi-firmware-rootkit/106973/"
+    },
+    {
+      "title": "CHIPSEC - Platform Security Assessment Framework",
+      "url": "https://github.com/chipsec/chipsec"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-23",
+  "modified": "2024-06-01"
+}

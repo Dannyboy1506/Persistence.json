@@ -1,0 +1,60 @@
+{
+  "id": "PJSON-0021",
+  "name": "AppInit_DLLs Registry Injection",
+  "description": "Adversaries abuse the AppInit_DLLs registry value to inject a malicious DLL into every process that loads User32.dll — which includes virtually every GUI application on Windows. When a process initializes User32.dll, Windows reads the AppInit_DLLs registry value and loads all listed DLLs into the process before execution begins. This gives attackers code execution in the context of every user-mode graphical process, enabling keylogging, credential theft, and process injection from a highly persistent location.",
+  "platform": ["windows"],
+  "technique_id": "T1546.010",
+  "technique_name": "Event Triggered Execution: AppInit DLLs",
+  "tactic": "persistence",
+  "subtechnique_of": "T1546",
+  "indicators": {
+    "registry_keys": [
+      {
+        "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows",
+        "value_name": "AppInit_DLLs",
+        "suspicious_values": [
+          "Any non-empty value — legitimate software almost never uses AppInit_DLLs",
+          "DLL paths in %TEMP%, %APPDATA%, or any user-writable location"
+        ],
+        "notes": "Should be empty in virtually all legitimate configurations. Note: On Windows 8+, AppInit_DLLs is disabled when Secure Boot is enabled."
+      },
+      {
+        "key": "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows",
+        "value_name": "LoadAppInit_DLLs",
+        "suspicious_values": ["1"],
+        "notes": "Must be set to 1 for AppInit_DLLs to be active. Finding this set to 1 with a populated AppInit_DLLs value is high-confidence malicious."
+      },
+      {
+        "key": "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion\\Windows",
+        "value_name": "AppInit_DLLs",
+        "suspicious_values": ["Any non-empty value"],
+        "notes": "32-bit AppInit_DLLs on 64-bit systems; often overlooked during audits"
+      }
+    ]
+  },
+  "detection": {
+    "sigma_rule": "title: AppInit_DLLs Registry Value Set\nstatus: stable\ndescription: Detects modification of AppInit_DLLs or LoadAppInit_DLLs registry values\nlogsource:\n    product: windows\n    category: registry_set\ndetection:\n    selection:\n        TargetObject|contains: '\\Windows NT\\CurrentVersion\\Windows'\n        TargetObject|endswith:\n            - 'AppInit_DLLs'\n            - 'LoadAppInit_DLLs'\n        Details|re: '.+'\n    filter_empty:\n        Details: ''\n    condition: selection and not filter_empty\nfalsepositives:\n    - Very rare legacy software\nlevel: high",
+    "powershell_detection": "$paths = @(\n    'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Windows',\n    'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows NT\\CurrentVersion\\Windows'\n)\nforeach ($p in $paths) {\n    $v = Get-ItemProperty $p -ErrorAction SilentlyContinue\n    $dlls  = $v.AppInit_DLLs\n    $load  = $v.LoadAppInit_DLLs\n    if ($dlls) {\n        Write-Warning \"[!] AppInit_DLLs set in $p : $dlls\"\n        foreach ($dll in ($dlls -split '[,\\s]+')) {\n            if ($dll -and (Test-Path $dll)) {\n                $sig = Get-AuthenticodeSignature $dll -ErrorAction SilentlyContinue\n                Write-Warning \"    DLL: $dll | Sig: $($sig.Status) | Signer: $($sig.SignerCertificate.Subject)\"\n            }\n        }\n    } else { Write-Host \"OK (empty): $p\" }\n    if ($load -eq 1 -and -not $dlls) { Write-Warning \"[?] LoadAppInit_DLLs=1 but AppInit_DLLs is empty in $p\" }\n}",
+    "notes": "AppInit_DLLs is effectively disabled when Secure Boot is active on Windows 8+, so this technique is more relevant in legacy environments or systems with Secure Boot off. Any non-empty value should be treated as critical. Legitimate software has moved to alternative injection mechanisms."
+  },
+  "severity": "high",
+  "prevalence": "moderate",
+  "threat_actors": ["FinFisher operators", "various commodity RAT campaigns"],
+  "malware_families": ["Ursnif/Gozi", "TDL rootkit family", "FinFisher"],
+  "false_positive_risk": "low",
+  "false_positive_notes": "Legitimate use of AppInit_DLLs is extremely rare in modern software. Legacy accessibility or DRM software is the only notable exception. Any populated value in a production environment warrants immediate investigation.",
+  "tags": ["windows", "dll-injection", "registry", "gui-processes", "legacy", "keylogging"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1546.010 - AppInit DLLs",
+      "url": "https://attack.mitre.org/techniques/T1546/010/"
+    },
+    {
+      "title": "AppInit_DLLs in Windows 7 and Later - Microsoft Docs",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/dlls/secure-boot-and-appinit-dlls"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-22",
+  "modified": "2024-06-01"
+}

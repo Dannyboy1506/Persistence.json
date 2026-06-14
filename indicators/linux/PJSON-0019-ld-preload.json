@@ -1,0 +1,68 @@
+{
+  "id": "PJSON-0019",
+  "name": "LD_PRELOAD and Dynamic Linker Hijacking",
+  "description": "Adversaries abuse the Linux dynamic linker's preload mechanism to inject malicious shared libraries into every process on the system. By adding a library path to /etc/ld.so.preload or setting the LD_PRELOAD environment variable, the attacker's library is loaded before any other — including libc — giving it the ability to hook and intercept any system call or library function. This technique is used by advanced rootkits to hide processes, files, and network connections from diagnostic tools, as well as by credential-harvesting implants that intercept authentication library calls.",
+  "platform": ["linux"],
+  "technique_id": "T1574.006",
+  "technique_name": "Hijack Execution Flow: Dynamic Linker Hijacking",
+  "tactic": "persistence",
+  "subtechnique_of": "T1574",
+  "indicators": {
+    "file_paths": [
+      {
+        "path": "/etc/ld.so.preload",
+        "pattern": "Any non-empty content; this file should typically be empty or absent",
+        "notes": "CRITICAL: Any entry here causes that library to be injected into EVERY process on the system. This file should be empty in almost all production environments."
+      },
+      {
+        "path": "/etc/ld.so.conf.d/",
+        "pattern": "*.conf files not attributable to installed packages",
+        "notes": "Drop-in directory for additional shared library search paths; malicious paths added here can redirect library loading"
+      },
+      {
+        "path": "/etc/environment",
+        "pattern": "LD_PRELOAD= entries",
+        "notes": "System-wide environment variables; LD_PRELOAD set here affects all login sessions"
+      }
+    ],
+    "environment_variables": [
+      {
+        "variable": "LD_PRELOAD",
+        "notes": "If set in /etc/environment, /etc/profile, or any shell RC file, the library is injected into all child processes of that shell"
+      },
+      {
+        "variable": "LD_LIBRARY_PATH",
+        "notes": "If set to an attacker-controlled path, can redirect dynamic library resolution to malicious copies"
+      }
+    ]
+  },
+  "detection": {
+    "bash_detection": "#!/bin/bash\n# Check LD_PRELOAD and dynamic linker configuration for tampering\n\necho '=== /etc/ld.so.preload ==='\nif [ -f /etc/ld.so.preload ]; then\n    content=$(cat /etc/ld.so.preload | grep -v '^#' | grep -v '^$')\n    if [ -n \"$content\" ]; then\n        echo '[!] CRITICAL: /etc/ld.so.preload is non-empty!'\n        echo \"$content\"\n        while IFS= read -r lib; do\n            [ -z \"$lib\" ] || [ \"${lib:0:1}\" = '#' ] && continue\n            if [ -f \"$lib\" ]; then\n                echo \"  Library exists: $lib\"\n                md5sum \"$lib\"\n                pkg=$(dpkg -S \"$lib\" 2>/dev/null | cut -d: -f1 || rpm -qf \"$lib\" 2>/dev/null || echo 'UNPACKAGED')\n                echo \"  Package: $pkg\"\n            else\n                echo \"  [!] Library path listed but not found: $lib\"\n            fi\n        done < /etc/ld.so.preload\n    else\n        echo '    OK: /etc/ld.so.preload is empty'\n    fi\nelse\n    echo '    OK: /etc/ld.so.preload does not exist'\nfi\n\necho ''\necho '=== LD_PRELOAD in Environment Files ==='\nfor f in /etc/environment /etc/profile /etc/bash.bashrc /etc/profile.d/*.sh; do\n    [ -f \"$f\" ] || continue\n    if grep -q 'LD_PRELOAD\\|LD_LIBRARY_PATH' \"$f\" 2>/dev/null; then\n        echo \"[!] $f sets LD_PRELOAD or LD_LIBRARY_PATH:\"\n        grep 'LD_PRELOAD\\|LD_LIBRARY_PATH' \"$f\"\n    fi\ndone\n\necho ''\necho '=== ld.so.conf.d Non-Package Files ==='\nfor f in /etc/ld.so.conf.d/*.conf; do\n    [ -f \"$f\" ] || continue\n    pkg=$(dpkg -S \"$f\" 2>/dev/null | cut -d: -f1 || rpm -qf \"$f\" 2>/dev/null || echo 'UNPACKAGED')\n    if [ \"$pkg\" = 'UNPACKAGED' ]; then\n        echo \"[!] Unpackaged ld.so.conf.d entry: $f\"\n        cat \"$f\"\n    fi\ndone",
+    "sigma_rule": "title: /etc/ld.so.preload Modified or Created\nstatus: stable\ndescription: Detects creation or modification of the ld.so.preload file, which injects libraries into all processes\nlogsource:\n    product: linux\n    category: file_event\ndetection:\n    selection:\n        TargetFilename: '/etc/ld.so.preload'\n    condition: selection\nfalsepositives:\n    - Very rare: some intrusion detection systems use this file for legitimate monitoring\nlevel: critical",
+    "notes": "Non-empty /etc/ld.so.preload is one of the highest-fidelity rootkit indicators available on Linux. Legitimate use is essentially nonexistent in production. If found, assume compromise. Also check running processes for unexpected loaded libraries using 'cat /proc/<pid>/maps' or 'lsof -p <pid>'."
+  },
+  "severity": "critical",
+  "prevalence": "rare",
+  "threat_actors": ["Rocke", "various nation-state Linux rootkit operators"],
+  "malware_families": ["Azazel rootkit", "Jynx rootkit", "Umbreon rootkit", "libprocesshider"],
+  "false_positive_risk": "low",
+  "false_positive_notes": "Virtually no legitimate software uses /etc/ld.so.preload in production. Some academic security tools use it for process monitoring, but these should be documented. Any undocumented entry is critical.",
+  "tags": ["linux", "rootkit", "linker", "preload", "process-hiding", "critical", "advanced", "evasion"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1574.006 - Dynamic Linker Hijacking",
+      "url": "https://attack.mitre.org/techniques/T1574/006/"
+    },
+    {
+      "title": "Linux Rootkit Analysis: LD_PRELOAD Tricks",
+      "url": "https://www.sandflysecurity.com/blog/detecting-linux-kernel-process-masquerading-with-command-line-forensics/"
+    },
+    {
+      "title": "Jynx Rootkit - LD_PRELOAD Rootkit Source Analysis",
+      "url": "https://github.com/chokepoint/Jynx2"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-21",
+  "modified": "2024-06-01"
+}

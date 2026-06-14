@@ -1,0 +1,76 @@
+{
+  "id": "PJSON-0013",
+  "name": "LSASS Authentication and Security Support Providers",
+  "description": "Adversaries register malicious DLLs as Authentication Packages or Security Support Providers (SSPs) that are loaded by LSASS (Local Security Authority Subsystem Service) at boot. Because LSASS runs as SYSTEM and handles all authentication, DLLs loaded into it gain access to cleartext credentials passing through the authentication subsystem. The Authentication Packages registry value is read at boot, making this persistence technique highly reliable and extremely high impact.",
+  "platform": ["windows"],
+  "technique_id": "T1547.005",
+  "technique_name": "Boot or Logon Autostart Execution: Security Support Provider",
+  "tactic": "persistence",
+  "subtechnique_of": "T1547",
+  "indicators": {
+    "registry_keys": [
+      {
+        "key": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa",
+        "value_name": "Authentication Packages",
+        "suspicious_values": [
+          "Any value beyond the Windows defaults: 'msv1_0'",
+          "DLL names not present in C:\\Windows\\System32\\"
+        ],
+        "notes": "DLLs listed here are loaded into LSASS at boot with SYSTEM privileges. Defaults: msv1_0. Adding a DLL here grants it access to every authentication event."
+      },
+      {
+        "key": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Lsa",
+        "value_name": "Security Packages",
+        "suspicious_values": [
+          "Any value beyond Windows defaults (kerberos, msv1_0, schannel, wdigest, tspkg, pku2u)",
+          "Unknown DLL names"
+        ],
+        "notes": "Security Packages extend LSASS functionality; malicious SSPs intercept authentication traffic."
+      },
+      {
+        "key": "HKLM\\SYSTEM\\CurrentControlSet\\Control\\SecurityProviders",
+        "value_name": "SecurityProviders",
+        "suspicious_values": [
+          "Unknown DLL names beyond defaults: credssp.dll, msnsspc.dll"
+        ],
+        "notes": "Security Providers for credential delegation; less commonly abused but still a valid vector."
+      }
+    ],
+    "file_paths": [
+      {
+        "path": "C:\\Windows\\System32\\",
+        "pattern": "DLL files recently added that are referenced in LSA registry values but are not Windows components",
+        "notes": "Malicious SSP DLLs must be in System32 or a path accessible at LSASS startup time"
+      }
+    ]
+  },
+  "detection": {
+    "sigma_rule": "title: New Authentication Package or SSP Registered\nstatus: stable\ndescription: Detects modification of LSASS Authentication Packages or Security Packages registry values\nlogsource:\n    product: windows\n    category: registry_set\ndetection:\n    selection:\n        TargetObject|contains: '\\Control\\Lsa'\n        TargetObject|endswith:\n            - 'Authentication Packages'\n            - 'Security Packages'\n    condition: selection\nfalsepositives:\n    - Third-party authentication solutions (smart card middleware, VPN clients with SSO)\nlevel: critical",
+    "powershell_detection": "$lsaKey = 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa'\n\n$knownAuthPkgs = @('msv1_0')\n$knownSecPkgs  = @('kerberos','msv1_0','schannel','wdigest','tspkg','pku2u')\n\n$authPkgs = (Get-ItemProperty $lsaKey -Name 'Authentication Packages' -ErrorAction SilentlyContinue).'Authentication Packages'\n$secPkgs  = (Get-ItemProperty $lsaKey -Name 'Security Packages' -ErrorAction SilentlyContinue).'Security Packages'\n\nforeach ($pkg in $authPkgs) {\n    if ($pkg -and $pkg -notin $knownAuthPkgs) {\n        Write-Warning \"[CRITICAL] Unknown Authentication Package: $pkg\"\n        $dll = \"C:\\Windows\\System32\\$pkg.dll\"\n        if (Test-Path $dll) {\n            $sig = Get-AuthenticodeSignature $dll\n            Write-Warning \"  Signature status: $($sig.Status), Signer: $($sig.SignerCertificate.Subject)\"\n        } else {\n            Write-Warning \"  DLL not found at expected path: $dll\"\n        }\n    }\n}\n\nforeach ($pkg in $secPkgs) {\n    if ($pkg -and $pkg -notin $knownSecPkgs) {\n        Write-Warning \"[HIGH] Unknown Security Package: $pkg\"\n    }\n}",
+    "notes": "Mimikatz's 'misc::memssp' command injects a malicious SSP at runtime without touching the registry. Runtime injection is detected via Sysmon Event ID 7 (DLL loaded into lsass.exe). Registry-based SSPs require a reboot. Monitor lsass.exe DLL loads against a known-good baseline."
+  },
+  "severity": "critical",
+  "prevalence": "moderate",
+  "threat_actors": ["APT28", "APT29", "Turla", "Equation Group", "Lazarus Group"],
+  "malware_families": ["Mimikatz mimilib.dll", "PassTheHash toolkits", "custom APT implants"],
+  "false_positive_risk": "low",
+  "false_positive_notes": "Third-party authentication packages exist for smart card middleware, some VPN products, and enterprise SSO solutions. All should be inventoried. Any unknown package in these lists is critical.",
+  "tags": ["windows", "lsass", "credential-access", "authentication", "ssp", "critical", "root-equivalent"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1547.005 - Security Support Provider",
+      "url": "https://attack.mitre.org/techniques/T1547/005/"
+    },
+    {
+      "title": "Mimikatz memssp - Gentilkiwi",
+      "url": "https://blog.gentilkiwi.com/securite/mimikatz/ssp"
+    },
+    {
+      "title": "Detecting Malicious SSPs - adsecurity.org",
+      "url": "https://adsecurity.org/?p=1760"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-20",
+  "modified": "2024-06-01"
+}

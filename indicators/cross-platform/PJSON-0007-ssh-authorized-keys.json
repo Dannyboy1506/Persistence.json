@@ -1,0 +1,69 @@
+{
+  "id": "PJSON-0007",
+  "name": "SSH Authorized Keys Injection",
+  "description": "Adversaries add their own public SSH keys to a target user's authorized_keys file to establish persistent, password-free remote access. This technique works on any system running SSH, requires no malware on disk, survives reboots, and is invisible to process-based detection. It is commonly used as a secondary persistence mechanism after initial access, or as the primary persistence in cloud/container environments where other mechanisms are restricted.",
+  "platform": ["linux", "macos", "cross-platform"],
+  "technique_id": "T1098.004",
+  "technique_name": "Account Manipulation: SSH Authorized Keys",
+  "tactic": "persistence",
+  "subtechnique_of": "T1098",
+  "indicators": {
+    "file_paths": [
+      {
+        "path": "~/.ssh/authorized_keys",
+        "notes": "Per-user authorized keys file. Every entry grants the holder of the corresponding private key full SSH access as that user."
+      },
+      {
+        "path": "~/.ssh/authorized_keys2",
+        "notes": "Legacy second authorized keys file, still honored by OpenSSH. Often overlooked during audits."
+      },
+      {
+        "path": "/etc/ssh/authorized_keys",
+        "notes": "Global authorized keys file if AuthorizedKeysFile is configured to use it in sshd_config"
+      },
+      {
+        "path": "/etc/ssh/sshd_config",
+        "notes": "Check AuthorizedKeysFile directive — adversaries may redirect to a globally writable path"
+      },
+      {
+        "path": "/root/.ssh/authorized_keys",
+        "notes": "Root's authorized keys; any unexpected entry here grants full system compromise via SSH"
+      }
+    ],
+    "environment_variables": [
+      {
+        "variable": "SSH_ORIGINAL_COMMAND",
+        "notes": "If an authorized_keys entry includes a 'command=' option, this variable holds the original requested command — can be used for detection of command-restricted keys"
+      }
+    ]
+  },
+  "detection": {
+    "bash_detection": "#!/bin/bash\n# Audit all authorized_keys files on the system\n# Run as root for complete coverage\n\necho '=== Authorized Keys Audit ==='\necho \"Timestamp: $(date -u)\"\necho ''\n\n# Check all user home directories\ngetent passwd | awk -F: '$3 >= 1000 || $1 == \"root\" { print $1, $6 }' | while read user homedir; do\n    for keyfile in \"$homedir/.ssh/authorized_keys\" \"$homedir/.ssh/authorized_keys2\"; do\n        [ -f \"$keyfile\" ] || continue\n        count=$(grep -c 'ssh-' \"$keyfile\" 2>/dev/null || echo 0)\n        echo \"[*] $user: $keyfile ($count key(s))\"\n        while IFS= read -r line; do\n            [[ \"$line\" =~ ^#|^$ ]] && continue\n            keytype=$(echo \"$line\" | awk '{print $1}')\n            comment=$(echo \"$line\" | awk '{print $NF}')\n            # Flag keys with no comment (common for attacker keys)\n            if echo \"$line\" | grep -qP '^(ssh-rsa|ssh-ed25519|ecdsa-sha2|sk-ssh)\\s+[A-Za-z0-9+/=]+$'; then\n                echo \"  [!] Key with NO COMMENT (suspicious): $keytype ...\"\n            else\n                echo \"  [ ] $keytype | Comment: $comment\"\n            fi\n            # Flag command-restricted or from-restricted keys (may hide backdoors)\n            if echo \"$line\" | grep -q '^command='; then\n                echo \"  [!] Command-restricted key detected\"\n            fi\n        done < \"$keyfile\"\n        echo ''\n    done\ndone\n\necho '=== SSHd Config AuthorizedKeysFile Setting ==='\ngrep -i 'AuthorizedKeysFile' /etc/ssh/sshd_config 2>/dev/null || echo '(default: ~/.ssh/authorized_keys)'\n\necho ''\necho '=== Recently Modified .ssh Directories (last 7 days) ==='\nfind /home /root -name 'authorized_keys' -mtime -7 2>/dev/null | while read f; do\n    echo \"[!] Recently modified: $f ($(stat -c '%y' $f 2>/dev/null || stat -f '%Sm' $f 2>/dev/null))\"\ndone",
+    "sigma_rule": "title: SSH Authorized Keys File Modified\nstatus: stable\ndescription: Detects writes to SSH authorized_keys files outside of expected management tools\nlogsource:\n    product: linux\n    category: file_event\ndetection:\n    selection:\n        TargetFilename|endswith:\n            - '/.ssh/authorized_keys'\n            - '/.ssh/authorized_keys2'\n    filter_mgmt:\n        Image|contains:\n            - 'ansible'\n            - 'puppet'\n            - 'chef'\n            - 'terraform'\n    condition: selection and not filter_mgmt\nfalsepositives:\n    - Legitimate key rotation by admins or configuration management\nlevel: high",
+    "notes": "Also monitor /var/log/auth.log (Linux) or /var/log/secure (RHEL) for SSH logins from unexpected source IPs, especially with public key authentication. Combine with network monitoring for unusual SSH source addresses. In cloud environments, compare against cloud provider metadata APIs (EC2 instance connect, GCP OS Login) to distinguish cloud-managed keys from adversary-injected ones."
+  },
+  "severity": "critical",
+  "prevalence": "common",
+  "threat_actors": ["TeamTNT", "Rocke", "UNC2165", "APT29", "Scattered Spider"],
+  "malware_families": ["Crypto-mining droppers", "Mirai variants", "StellarParticle implants"],
+  "false_positive_risk": "low",
+  "false_positive_notes": "All authorized keys should be inventoried and attributable to known users. Configuration management tools (Ansible, Terraform) often manage keys — baseline these and flag any key not in your inventory. Key comments often contain the username and hostname of the originating machine, which aids attribution.",
+  "tags": ["ssh", "linux", "macos", "cloud", "lateral-movement", "no-malware", "cross-platform", "cloud-favorite"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1098.004 - SSH Authorized Keys",
+      "url": "https://attack.mitre.org/techniques/T1098/004/"
+    },
+    {
+      "title": "TeamTNT SSH Key Harvesting Campaign",
+      "url": "https://www.trendmicro.com/en_us/research/21/k/teamtnt-now-deploying-ddos-capable-irc-bot-tnt-miner.html"
+    },
+    {
+      "title": "Defending Against SSH Key-Based Attacks",
+      "url": "https://goteleport.com/blog/ssh-key-management/"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-16",
+  "modified": "2024-06-01"
+}

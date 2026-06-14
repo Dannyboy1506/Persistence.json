@@ -1,0 +1,83 @@
+{
+  "id": "PJSON-0001",
+  "name": "Registry Run Keys",
+  "description": "Adversaries add programs to registry Run and RunOnce keys to execute automatically at logon. Both HKLM (system-wide) and HKCU (per-user) hives are abused. This is one of the most common persistence mechanisms observed in the wild.",
+  "platform": ["windows"],
+  "technique_id": "T1547.001",
+  "technique_name": "Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder",
+  "tactic": "persistence",
+  "subtechnique_of": "T1547",
+  "indicators": {
+    "registry_keys": [
+      {
+        "key": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
+        "suspicious_values": [
+          "entries pointing to %TEMP%, %APPDATA%, or unusual paths",
+          "base64-encoded PowerShell commands",
+          "entries with random-looking names (8+ random chars)"
+        ],
+        "notes": "System-wide; runs for all users at logon"
+      },
+      {
+        "key": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
+        "suspicious_values": [
+          "entries pointing to %TEMP%, %APPDATA%, or unusual paths",
+          "base64-encoded PowerShell commands",
+          "entries with random-looking names"
+        ],
+        "notes": "Per-user; requires only user-level privileges to write"
+      },
+      {
+        "key": "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+        "suspicious_values": [
+          "entries that re-add themselves after execution",
+          "dropper payloads"
+        ],
+        "notes": "Deleted after execution; sometimes used as a staging step"
+      },
+      {
+        "key": "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\RunOnce",
+        "suspicious_values": [
+          "entries that re-add themselves after execution"
+        ],
+        "notes": "Per-user RunOnce"
+      },
+      {
+        "key": "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run",
+        "suspicious_values": [
+          "32-bit application entries on 64-bit systems in unusual locations"
+        ],
+        "notes": "32-bit applications on 64-bit Windows; often overlooked by defenders"
+      }
+    ]
+  },
+  "detection": {
+    "sigma_rule": "title: Suspicious Registry Run Key Entry\nstatus: experimental\ndescription: Detects creation or modification of registry Run keys with suspicious value characteristics\nlogsource:\n    product: windows\n    category: registry_set\ndetection:\n    selection:\n        TargetObject|contains:\n            - '\\CurrentVersion\\Run\\'\n            - '\\CurrentVersion\\RunOnce\\'\n        Details|contains:\n            - '%TEMP%'\n            - '%APPDATA%'\n            - 'powershell'\n            - 'cmd.exe /c'\n            - 'wscript'\n            - 'mshta'\n    condition: selection\nfalsepositives:\n    - Legitimate software using temp paths (rare)\nlevel: high",
+    "powershell_detection": "# Enumerate all Run key entries and flag suspicious paths\n$runKeys = @(\n    'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run',\n    'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run',\n    'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run'\n)\n\n$suspiciousPatterns = @('temp', 'appdata', 'powershell', 'cmd.exe /c', 'wscript', 'mshta', 'regsvr32')\n\nforeach ($key in $runKeys) {\n    if (Test-Path $key) {\n        $entries = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue\n        $entries.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object {\n            $val = $_.Value.ToLower()\n            $flags = $suspiciousPatterns | Where-Object { $val -like \"*$_*\" }\n            if ($flags) {\n                [PSCustomObject]@{\n                    Key   = $key\n                    Name  = $_.Name\n                    Value = $_.Value\n                    Flags = $flags -join ', '\n                }\n            }\n        }\n    }\n}",
+    "notes": "Also monitor for reg.exe or PowerShell writing to these keys. Event ID 4657 (registry value modified) is useful with Sysmon or Windows Advanced Audit enabled."
+  },
+  "severity": "high",
+  "prevalence": "common",
+  "threat_actors": ["APT29", "APT41", "Lazarus Group", "FIN7", "Turla"],
+  "malware_families": ["Emotet", "TrickBot", "AgentTesla", "RedLine Stealer", "AsyncRAT"],
+  "false_positive_risk": "medium",
+  "false_positive_notes": "Many legitimate applications (antivirus, updaters, system tools) use Run keys. Baseline your environment and focus on unusual paths and obfuscated commands.",
+  "tags": ["registry", "autorun", "logon", "lolbas", "beginner-friendly"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1547.001 - Registry Run Keys / Startup Folder",
+      "url": "https://attack.mitre.org/techniques/T1547/001/"
+    },
+    {
+      "title": "Microsoft Docs: Run and RunOnce Registry Keys",
+      "url": "https://learn.microsoft.com/en-us/windows/win32/setupapi/run-and-runonce-registry-keys"
+    },
+    {
+      "title": "Autoruns for Windows - Sysinternals",
+      "url": "https://learn.microsoft.com/en-us/sysinternals/downloads/autoruns"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-15",
+  "modified": "2024-06-01"
+}

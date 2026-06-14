@@ -1,0 +1,75 @@
+{
+  "id": "PJSON-0027",
+  "name": "Cloud Identity and Serverless Persistence",
+  "description": "Adversaries establish persistent access to cloud environments by creating or modifying IAM principals (users, roles, service accounts), planting backdoor API keys, abusing Lambda/Cloud Functions for scheduled execution, or modifying cloud infrastructure automation (Terraform state, CloudFormation templates). Unlike host-based persistence, cloud persistence survives VM deletion, OS reinstalls, and traditional IR procedures. The most impactful techniques involve creating shadow IAM users or modifying trust policies to allow external role assumption — giving persistent access that is difficult to detect and survives incident containment.",
+  "platform": ["cross-platform"],
+  "technique_id": "T1098",
+  "technique_name": "Account Manipulation",
+  "tactic": "persistence",
+  "indicators": {
+    "file_paths": [
+      {
+        "path": "~/.aws/credentials",
+        "pattern": "Unexpected profiles or access key IDs not issued to the system owner",
+        "notes": "AWS credentials file; each profile contains an access key ID and secret. Exfiltrated and used for persistent access."
+      },
+      {
+        "path": "~/.aws/config",
+        "pattern": "Role ARNs configured for assume_role that the owner did not configure",
+        "notes": "AWS CLI config; role chaining configurations can give persistent access to other accounts"
+      },
+      {
+        "path": "~/.config/gcloud/",
+        "pattern": "Unexpected service account key files or credentials",
+        "notes": "GCP credentials directory"
+      },
+      {
+        "path": "~/.azure/",
+        "pattern": "Unexpected service principal credentials",
+        "notes": "Azure CLI credentials directory"
+      }
+    ],
+    "environment_variables": [
+      {
+        "variable": "AWS_ACCESS_KEY_ID",
+        "notes": "If set in shell profiles or CI/CD environments, may indicate credential theft or planting"
+      },
+      {
+        "variable": "AWS_ROLE_ARN",
+        "notes": "Cross-account role assumption; unexpected values indicate lateral movement or backdoor access"
+      },
+      {
+        "variable": "GOOGLE_APPLICATION_CREDENTIALS",
+        "notes": "Path to GCP service account key; if pointing to unexpected file, may be a planted backdoor credential"
+      }
+    ]
+  },
+  "detection": {
+    "bash_detection": "#!/bin/bash\n# Cloud identity and persistence audit\n# Requires AWS CLI, gcloud, or az CLI installed and configured\n\necho '=== AWS IAM Audit ==='\nif command -v aws &>/dev/null; then\n    echo '--- Recently Created IAM Users (last 30 days) ---'\n    aws iam list-users --query 'Users[?CreateDate>`'$(date -d '30 days ago' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -v-30d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)'`].[UserName,CreateDate,UserId]' --output table 2>/dev/null\n    \n    echo '--- IAM Users with Active Access Keys ---'\n    aws iam list-users --query 'Users[].UserName' --output text 2>/dev/null | tr '\\t' '\\n' | while read user; do\n        keys=$(aws iam list-access-keys --user-name \"$user\" --query 'AccessKeyMetadata[?Status==`Active`].[AccessKeyId,CreateDate]' --output text 2>/dev/null)\n        if [ -n \"$keys\" ]; then\n            echo \"  $user: $keys\"\n        fi\n    done\n    \n    echo '--- Roles with External Trust (cross-account or federated) ---'\n    aws iam list-roles --query 'Roles[?contains(AssumeRolePolicyDocument.Statement[].Principal.AWS, `arn:aws:iam`) || contains(AssumeRolePolicyDocument.Statement[].Principal, `Federated`)].[RoleName,RoleId]' --output table 2>/dev/null\n    \n    echo '--- Lambda Functions (potential scheduled persistence) ---'\n    aws lambda list-functions --query 'Functions[].FunctionName' --output text 2>/dev/null\nfi\n\necho ''\necho '=== Local Cloud Credential Files ==='\nfor f in ~/.aws/credentials ~/.aws/config ~/.config/gcloud/application_default_credentials.json ~/.azure/accessTokens.json; do\n    [ -f \"$f\" ] || continue\n    echo \"[*] $f (modified: $(stat -c '%y' $f 2>/dev/null || stat -f '%Sm' $f 2>/dev/null))\"\n    if echo \"$f\" | grep -q 'credentials'; then\n        grep -c '\\[' \"$f\" 2>/dev/null | xargs -I{} echo \"  {} profile(s) found\"\n    fi\ndone\n\necho ''\necho '=== AWS EventBridge Rules (Scheduled Execution) ==='\nif command -v aws &>/dev/null; then\n    aws events list-rules --query 'Rules[?State==`ENABLED`].[Name,ScheduleExpression,EventPattern]' --output table 2>/dev/null\nfi",
+    "notes": "For AWS: key indicators are (1) new IAM users or access keys created outside of IaC pipelines, (2) role trust policies modified to allow external account assumption, (3) Lambda functions with scheduled EventBridge triggers not in version control, (4) CloudTrail disabled or log delivery stopped. Enable AWS CloudTrail in all regions with multi-region trails. Use AWS Config rules to detect IAM changes. For GCP: audit service account key creation (gcloud iam service-accounts keys list). For Azure: review App Registrations and service principals with long-lived credentials."
+  },
+  "severity": "critical",
+  "prevalence": "common",
+  "threat_actors": ["SCATTERED SPIDER", "APT29 (cloud-targeted ops)", "Cozy Bear", "LAPSUS$"],
+  "malware_families": ["Pacu (AWS exploitation framework)", "ScoutSuite (cloud auditing)", "Leonidas (cloud attack simulation)"],
+  "false_positive_risk": "medium",
+  "false_positive_notes": "Cloud environments have many legitimate IAM users, roles, and scheduled functions. Establish a CloudTrail/audit log baseline and use Infrastructure as Code (Terraform, CDK) to define all expected resources. Alert on resource creation outside of CI/CD pipelines. Tag all resources with the creating pipeline/user for traceability.",
+  "tags": ["cloud", "aws", "gcp", "azure", "iam", "serverless", "cross-platform", "credential-access", "critical"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1098 - Account Manipulation",
+      "url": "https://attack.mitre.org/techniques/T1098/"
+    },
+    {
+      "title": "AWS IAM Persistence Techniques - Rhino Security Labs",
+      "url": "https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/"
+    },
+    {
+      "title": "SCATTERED SPIDER Cloud Persistence - CrowdStrike",
+      "url": "https://www.crowdstrike.com/blog/scattered-spider-attempts-to-avoid-detection-with-bring-your-own-vulnerable-driver-tactic/"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-23",
+  "modified": "2024-06-01"
+}

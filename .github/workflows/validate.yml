@@ -1,0 +1,86 @@
+name: Validate Indicators
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'indicators/**'
+      - 'schema/**'
+      - 'tools/validate.py'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'indicators/**'
+      - 'schema/**'
+      - 'tools/validate.py'
+
+jobs:
+  validate:
+    name: Schema & Quality Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install jsonschema
+
+      - name: Run validator
+        run: python3 tools/validate.py
+
+      - name: Validate schema file itself
+        run: |
+          python3 -c "
+          import json, sys
+          with open('schema/indicator.schema.json') as f:
+              schema = json.load(f)
+          print('Schema JSON is valid.')
+          "
+
+      - name: Check for duplicate IDs
+        run: |
+          python3 -c "
+          import json, sys
+          from pathlib import Path
+          ids = {}
+          dupes = []
+          for p in Path('indicators').rglob('*.json'):
+              try:
+                  d = json.loads(p.read_text())
+                  iid = d.get('id')
+                  if iid in ids:
+                      dupes.append(f'{iid}: {ids[iid]} and {p}')
+                  ids[iid] = p
+              except Exception as e:
+                  print(f'Parse error in {p}: {e}')
+                  sys.exit(1)
+          if dupes:
+              print('DUPLICATE IDs FOUND:')
+              for d in dupes: print(' ', d)
+              sys.exit(1)
+          print(f'No duplicate IDs found across {len(ids)} indicators.')
+          "
+
+  count-indicators:
+    name: Report Indicator Count
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Count new indicators in PR
+        run: |
+          BASE="${{ github.event.pull_request.base.sha }}"
+          HEAD="${{ github.event.pull_request.head.sha }}"
+          NEW=$(git diff --name-only "$BASE" "$HEAD" | grep '^indicators/.*\.json$' | wc -l)
+          echo "### PR adds $NEW new indicator file(s)" >> $GITHUB_STEP_SUMMARY
+          git diff --name-only "$BASE" "$HEAD" | grep '^indicators/.*\.json$' >> $GITHUB_STEP_SUMMARY || true

@@ -1,0 +1,66 @@
+{
+  "id": "PJSON-0020",
+  "name": "Container and Kubernetes Persistence",
+  "description": "Adversaries establish persistence within containerized environments by abusing Kubernetes controllers, DaemonSets, mutating admission webhooks, cronjobs, and privileged pod escape techniques. Unlike traditional host persistence, container persistence must survive pod restarts and node rescheduling. The most powerful techniques leverage Kubernetes control plane objects (DaemonSets, CronJobs, MutatingWebhookConfigurations) that the orchestrator itself keeps alive, or escape to the underlying host node to plant traditional persistence there.",
+  "platform": ["linux", "cross-platform"],
+  "technique_id": "T1610",
+  "technique_name": "Deploy Container",
+  "tactic": "persistence",
+  "indicators": {
+    "file_paths": [
+      {
+        "path": "/var/lib/kubelet/pods/",
+        "pattern": "Static pod manifests not matching known workloads",
+        "notes": "Static pods defined here are started by kubelet directly, bypassing the API server and RBAC — invisible to 'kubectl get pods'"
+      },
+      {
+        "path": "/etc/kubernetes/manifests/",
+        "pattern": "YAML files not matching known control-plane components",
+        "notes": "Static pod manifest directory on control-plane nodes; files here run as SYSTEM-level pods outside normal scheduling"
+      },
+      {
+        "path": "~/.docker/config.json",
+        "notes": "Docker credentials file; compromise gives persistent access to all configured registries"
+      }
+    ],
+    "cron_jobs": [
+      {
+        "path": "Kubernetes CronJob objects",
+        "pattern": "CronJobs in non-application namespaces (kube-system, default) or with hostPID/hostNetwork/privileged flags",
+        "notes": "Use: kubectl get cronjobs --all-namespaces -o json | jq"
+      }
+    ]
+  },
+  "detection": {
+    "bash_detection": "#!/bin/bash\n# Kubernetes persistence audit\nif ! command -v kubectl &>/dev/null; then echo 'kubectl not available'; exit 1; fi\n\necho '=== DaemonSets in Non-System Namespaces ==='\nkubectl get daemonsets --all-namespaces -o json | \\\n    python3 -c \"\nimport json,sys\ndata=json.load(sys.stdin)\nfor item in data['items']:\n    ns=item['metadata']['namespace']\n    name=item['metadata']['name']\n    if ns not in ('kube-system','kube-public'):\n        print(f'[?] DaemonSet: {ns}/{name}')\n    spec=item['spec']['template']['spec']\n    if spec.get('hostPID') or spec.get('hostNetwork') or spec.get('hostIPC'):\n        print(f'[!] PRIVILEGED DaemonSet with host access: {ns}/{name}')\n\"\n\necho ''\necho '=== MutatingWebhookConfigurations ==='\nkubectl get mutatingwebhookconfigurations -o json | \\\n    python3 -c \"\nimport json,sys\ndata=json.load(sys.stdin)\nfor item in data['items']:\n    name=item['metadata']['name']\n    for wh in item.get('webhooks',[]):\n        url=wh.get('clientConfig',{}).get('url','')\n        svc=wh.get('clientConfig',{}).get('service',{})\n        print(f'[!] Webhook: {name} -> {url or svc}')\n\"\n\necho ''\necho '=== CronJobs with Privileged Flags ==='\nkubectl get cronjobs --all-namespaces -o json | \\\n    python3 -c \"\nimport json,sys\ndata=json.load(sys.stdin)\nfor item in data['items']:\n    ns=item['metadata']['namespace']\n    name=item['metadata']['name']\n    spec=item['spec']['jobTemplate']['spec']['template']['spec']\n    for c in spec.get('containers',[]):\n        sc=c.get('securityContext',{})\n        if sc.get('privileged') or sc.get('allowPrivilegeEscalation'):\n            print(f'[!] Privileged CronJob: {ns}/{name} container={c[\\\"name\\\"]}')\n\"\n\necho ''\necho '=== Static Pod Manifests ==='\nfor dir in /etc/kubernetes/manifests /var/lib/kubelet/pods; do\n    [ -d \"$dir\" ] && find \"$dir\" -name '*.yaml' -o -name '*.json' 2>/dev/null | while read f; do\n        echo \"[*] Static manifest: $f\"\n    done\ndone\n\necho ''\necho '=== ServiceAccounts with Cluster-Admin ==='\nkubectl get clusterrolebindings -o json | \\\n    python3 -c \"\nimport json,sys\ndata=json.load(sys.stdin)\nfor item in data['items']:\n    if item.get('roleRef',{}).get('name') == 'cluster-admin':\n        for subj in item.get('subjects',[]):\n            if subj.get('kind') == 'ServiceAccount':\n                print(f'[!] ServiceAccount with cluster-admin: {subj.get(\\\"namespace\\\")}/{subj.get(\\\"name\\\")}')\n\"",
+    "notes": "Focus on: (1) DaemonSets and CronJobs with hostPID/hostNetwork/privileged — these can escape to the node, (2) MutatingWebhookConfigurations pointing to external URLs — can intercept and modify all API requests, (3) Static pod manifests which bypass the API server entirely, (4) ServiceAccounts with cluster-admin bound in unexpected namespaces. Falco rules and OPA/Gatekeeper policies are the gold standard for runtime detection."
+  },
+  "severity": "critical",
+  "prevalence": "moderate",
+  "threat_actors": ["TeamTNT", "Kinsing", "LAPSUS$", "various cloud-targeting threat actors"],
+  "malware_families": ["Kinsing cryptominer", "Hildegard malware", "Siloscape (Windows containers)"],
+  "false_positive_risk": "medium",
+  "false_positive_notes": "DaemonSets and privileged pods are legitimately used by logging agents (Fluentd, Filebeat), monitoring (Prometheus node-exporter, Datadog), and CNI plugins (Calico, Cilium). Maintain an allowlist of approved privileged workloads and alert on all others. MutatingWebhooks from cert-manager and Istio are legitimate.",
+  "tags": ["kubernetes", "container", "cloud", "daemonset", "webhook", "escape", "critical", "devops"],
+  "references": [
+    {
+      "title": "MITRE ATT&CK: T1610 - Deploy Container",
+      "url": "https://attack.mitre.org/techniques/T1610/"
+    },
+    {
+      "title": "Kubernetes Attack Matrix - Microsoft",
+      "url": "https://www.microsoft.com/en-us/security/blog/2020/04/02/attack-matrix-kubernetes/"
+    },
+    {
+      "title": "TeamTNT Kubernetes Attacks - Trend Micro",
+      "url": "https://www.trendmicro.com/en_us/research/21/b/hildegard-new-teamtnt-cryptojacking-malware-targeting-kubernetes.html"
+    },
+    {
+      "title": "Falco - Runtime Security for Kubernetes",
+      "url": "https://falco.org/"
+    }
+  ],
+  "contributed_by": "persistence-json",
+  "created": "2024-01-22",
+  "modified": "2024-06-01"
+}
